@@ -113,8 +113,40 @@ def payload():
         "people": R.PEOPLE, "team": Rv.PEOPLE, "journey": res["journey"], "journey_after": after["journey"], "steps": S.JOURNEY,
         "conformance": res["conformance"], "conformance_after": after["conformance"], "criteria": R.CRITERIA, "manual": R.MANUAL,
         "score": res["score"], "score_after": after["score"], "statement": report.statement(res["conformance"], res["causes"]),
-        "tickets": report.tickets(res["causes"], fixes), "evals": evals.run(), "control": S.CONTROL,
+        "tickets": report.tickets(res["causes"], fixes), "evals": evals.run(), "control": S.CONTROL, "svc": svc_payload(),
     }
+
+
+def svc_payload():
+    """The month run on the service (curbcut/service.py demo_run), for the Monitoring and Admin pages."""
+    from .platform import logs
+    from .service import USERS as SUSERS, demo_run, fmt
+    logs.RECENT.clear()
+    svc = demo_run()
+    jobs = sorted(svc.jobs.list(limit=500), key=lambda j: j["id"])
+    errs = {}
+    for l in logs.RECENT:
+        if l.get("msg") == "job failed" and l.get("job") not in errs:
+            errs[l["job"]] = l.get("error")
+    kinds = {}
+    for j in jobs:
+        k = kinds.setdefault(j["kind"], {"kind": j["kind"], "done": 0, "retried": 0})
+        k["done"] += j["status"] == "done"
+        k["retried"] += j["attempts"] > 1
+    notable = [{"id": j["id"], "kind": j["kind"], "what": j["payload"].get("fix"), "attempts": j["attempts"], "error": errs[j["id"]],
+                "at": fmt(j["created_at"])} for j in jobs if j["id"] in errs]
+    clean = lambda r: dict({k: v for k, v in r.items() if not k.startswith("_") and k not in ("fingerprints", "ts", "due_ts")}, status=r.get("_status"))  # noqa: E731
+    deadlines = sorted((clean(d) for d in svc.s.list("deadline")), key=lambda d: ({"critical": 0, "serious": 1, "moderate": 2, "minor": 3}[d["impact"]], d["id"]))
+    return {"users": SUSERS, "runs": [clean(r) for r in svc.s.list("run")], "alerts": [clean(a) for a in svc.s.list("alert")],
+            "shipped": [clean(x) for x in sorted(svc.s.list("shipped"), key=lambda x: (x["ts"], x["id"]))], "deadlines": deadlines,
+            "statements": [clean(x) for x in svc.s.list("statement_history")], "statement": clean(svc.s.get("statement", "current")),
+            "changes": svc.changes, "tickets": {f["id"]: svc.board.state[f["id"]]["assignee"] for f in svc.fixes if f["ticket"]},
+            "counts": svc.jobs.counts(), "kinds": list(kinds.values()), "notable": notable, "roles": svc.roles.matrix(),
+            "integrations": svc.integrations(), "verify": svc.audit.verify(),
+            "audit": [{"at": fmt(e["at"]), "actor": e["actor"], "action": e["action"], "target": e.get("target"), "detail": e.get("detail"),
+                       "hash": e["hash"][:10]} for e in svc.audit.entries(limit=500)],
+            "settings": {k: svc.s.setting(k) for k in ("audit_weekday", "audit_hour", "verify_after_min", "alert_channel", "deadline_days")},
+            "logs": [{k: v for k, v in l.items() if k != "ts"} for l in list(logs.RECENT)]}
 
 
 def build(out=ROOT / "site" / "index.html"):

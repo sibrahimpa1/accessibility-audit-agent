@@ -245,7 +245,7 @@
       return { v, mode, path };
     }
     if (v === "queue") return { v, id: parts[1] && fixById[parts[1]] ? parts[1] : null };
-    return { v: ["journey", "barriers", "report", "evals"].includes(v) ? v : "journey" };
+    return { v: ["journey", "barriers", "report", "evals", "monitor", "admin"].includes(v) ? v : "journey" };
   }
 
   // ---- chrome -----------------------------------------------------------------------------------
@@ -493,7 +493,7 @@
     h += `<p>Score <strong>${sc}/100</strong> (${D.score} at the audit, ${D.score_after} with every fix in the queue). ${oc.length} of ${D.causes.length} root causes are still open across ${D.order.length} pages.</p>`;
     h += `<h2>Conformance</h2><table><thead><tr><th>Criterion</th><th>Level</th><th>At the audit</th><th>Now</th><th>Pages</th></tr></thead><tbody>` +
       now.map((c, k) => `<tr><td>${c.sc} ${esc(c.name)}</td><td>${c.level}</td><td class="cs ${before[k].status.split(" ")[0]}">${before[k].status}</td><td class="cs ${c.status.split(" ")[0]}">${c.status}</td><td class="mono" style="font-size:12px">${c.pages.length ? (c.pages.length === D.order.length ? "every page" : esc(c.pages.join(" "))) : "–"}</td></tr>`).join("") + `</tbody></table>`;
-    h += `<h2>Accessibility statement</h2><div class="stmt">` + statementNow(now, oc).map(l => `<p>${esc(l)}</p>`).join("") + `</div>`;
+    h += `<h2>Accessibility statement</h2><div class="stmtv">` + statementNow(now, oc).map(l => `<p>${esc(l)}</p>`).join("") + `</div>`;
     const sig = S.statement;
     h += `<div class="sign">${sig.signed ? `<span class="chip s-ok">Signed by ${esc(D.team[sig.signed].name)} for ${esc(D.brand)}</span>` :
       sig.ready ? `<span class="chip s-friction">Ready, waiting on Ruth</span>${S.who === "ruth" ? `<button class="btn" type="button" data-do="sign">Sign the statement</button>` : ""}` :
@@ -531,11 +531,75 @@
 
   // ---- render and events ------------------------------------------------------------------------
   let last = "";
+  // ---- the service: a month of monitoring (curbcut/service.py demo_run) -------------------------
+  function viewMonitor() {
+    const V = D.svc, U = V.users, runs = V.runs, first = runs[0], lastR = runs[runs.length - 1], al = V.alerts[0];
+    const who = u => (U[u] ? U[u].name : (u || "scheduler"));
+    const blocked = r => Object.values(r.journey).reduce((a, row) => a + Object.values(row).filter(s => s === "blocked").length, 0);
+    const holding = V.shipped.filter(s => s.status === "holding").length;
+    let h = `<h1>Monitoring</h1><p class="lede">The month after the audit, as the service ran it. Every fix went out as a pull request and was checked by a re-audit an hour later. Every page the CMS publishes is audited within a minute, the whole site every Monday, every open problem has a deadline, and the signed accessibility statement follows what the audits find.</p>`;
+    h += `<div class="kpis">` + [
+      [`${first.score} → ${lastR.score}`, "accessibility score, first audit to last"],
+      [`${blocked(first)} → ${blocked(lastR)}`, "journey squares where someone is blocked"],
+      [`${holding} of ${V.shipped.length}`, "pull requests still holding"],
+      ["1 h 30 min", "publish alert, raised to closed"],
+      [`v${V.statement.version} signed`, "accessibility statement, " + (V.statement.failing.length ? V.statement.failing.length + " criteria open" : "no automated criterion open")]
+    ].map(k => `<div class="card kpi"><b>${esc(k[0])}</b><span>${esc(k[1])}</span></div>`).join("") + `</div>`;
+    // every audit: score and the journey
+    h += `<div class="card pad"><h2>Every audit</h2><table class="tbl runs"><thead><tr><th>Run</th><th>When</th><th>Score</th>` + D.steps.map(s => `<th>${esc(s[1])}</th>`).join("") + `<th>What changed</th></tr></thead><tbody>` + runs.map(r => {
+      const cells = D.steps.map(s => {
+        const row = r.journey[s[0]], b = Object.keys(row).filter(p => row[p] === "blocked"), hd = Object.keys(row).filter(p => row[p] === "hard");
+        const cls = b.length ? "s-blocked" : hd.length ? "s-hard" : "s-ok";
+        const txt = b.length ? `${b.length} blocked` : hd.length ? `${hd.length} hard` : "everyone through";
+        const tip = b.concat(hd).map(p => D.people[p]).join(", ");
+        return `<td><span class="chip ${cls}" title="${esc(tip)}">${txt}</span></td>`;
+      }).join("");
+      const note = r.worse.length ? `<span class="badt">${esc(r.new.map(n => n.rule + " on " + n.path).join(", "))}</span>` : r.gone ? `<span class="okt">${r.gone} finding${r.gone === 1 ? "" : "s"} gone</span>` : `<span class="soft">no change</span>`;
+      return `<tr><td class="mono">${r.id}</td><td class="nw">${esc(r.at)}<div class="small soft">${esc(r.reason === "publish" ? "on publish, " + r.pages.join(", ") : r.reason)}${r.by ? ", " + esc(who(r.by)) : ""}</div></td><td><div class="sbar"><i style="width:${r.score}%;background:var(--${r.score >= 80 ? "ok" : r.score >= 50 ? "mod" : "crit"})"></i></div><b class="mono">${r.score}</b></td>${cells}<td class="small">${note}</td></tr>`;
+    }).join("") + `</tbody></table></div>`;
+    // the publish alert
+    if (al) {
+      const ch = al.change, w = al.worse;
+      h += `<div class="card pad alertcard"><h2>A publish that would have locked people out</h2><div class="story">` + [
+        [ch.at, `${esc(ch.editor)} published ${esc(ch.path)}`, `A “winter code” box built from a <code>&lt;div onclick&gt;</code>. It looks like a button; the keyboard can't reach it and a screen reader doesn't announce it.`],
+        [al.raised_at, "Audited within a minute", `${esc([...new Set(w.map(x => D.people[x.who]))].join(", "))}: <span class="chip s-blocked">blocked</span> at “${esc(w[0].step)}”. Alert sent to the team; the signed statement marked for review.`],
+        [al.resolved_at, "Tom swapped it for a real button", `The next publish was audited, every group got through again and the alert closed itself. The statement matched the site again, so it went back to signed.`],
+        ["deadline", "A deadline was set anyway", `The new critical problem got its 14-day deadline the moment it was found, and closed on time.`]
+      ].map((s, i) => `<div class="mstep"><span class="dot${i === 1 ? " red" : i === 2 ? " green" : ""}"></span><div class="mono small soft">${esc(s[0])}</div><b>${s[1]}</b><div class="small">${s[2]}</div></div>`).join("") + `</div></div>`;
+    }
+    // deadlines and statements
+    const late = V.deadlines.filter(d => d.on_time === false || d.status === "overdue");
+    h += `<div class="two"><div class="card pad"><h2>Deadlines</h2><p class="small soft" style="margin-top:-4px">Critical 14 days, serious 30, moderate 60, from the day a problem is found. Overdue work is escalated to the client by email.</p><table class="tbl"><thead><tr><th>Problem</th><th>Impact</th><th>Due</th><th>Closed</th></tr></thead><tbody>` +
+      late.concat(V.deadlines.filter(d => !late.includes(d)).slice(0, 7)).map(d => `<tr><td>${esc(d.title)}<div class="small soft mono">WCAG ${esc(d.sc)} · ${esc(d.pages.slice(0, 2).join(", "))}</div></td><td><span class="chip i-${d.impact}">${d.impact}</span></td><td class="nw">${esc(d.due)}</td><td class="nw small">${d.closed ? esc(d.closed) : "open"}<div class="${d.on_time ? "okt" : "badt"}">${d.on_time ? "on time" : "late, escalated " + esc((d.overdue_since || "").replace(" 08:00", ""))}</div></td></tr>`).join("") +
+      `</tbody></table><p class="small soft">${V.deadlines.length - late.length - 7 > 0 ? (V.deadlines.length - late.length - 7) + " more closed on time. " : ""}Captions were assigned to ${esc(V.tickets["T-captions-crossing"] || "a vendor")}.</p></div>`;
+    h += `<div class="card pad"><h2>The accessibility statement</h2><p class="small soft" style="margin-top:-4px">Tied to the conformance it describes: if an audit finds the site worse or better, it goes back for review and is signed again.</p>` + V.statements.map(s => `<div class="stmtv"><div><b>Version ${s.version}</b> <span class="chip s-ok">signed</span></div><div class="small soft">${esc(s.signed_at)} by Ruth Ellis (client) · ${s.failing.length ? "open: WCAG " + esc(s.failing.join(", ")) : "no automated criterion open"}</div><div class="small">${esc(s.text[1])}</div></div>`).join("") +
+      `<h2 style="margin-top:16px">Shipped and verified</h2><table class="tbl"><tbody>` + V.shipped.slice(0, 8).map(s => `<tr><td><a class="mono" href="#queue/${s.id}">${s.id}</a></td><td class="mono small">PR #${s.pr}</td><td><span class="chip i-${s.impact}">${s.impact}</span></td><td class="small"><span class="okt">${s.status}</span> <span class="soft">${esc(s.verified_by)}</span></td></tr>`).join("") + `</tbody></table><p class="small soft">${V.shipped.length - 8} more, all holding.</p></div></div>`;
+    $("#view").innerHTML = h;
+  }
+
+  function viewAdmin() {
+    const V = D.svc, R = V.roles, U = V.users, refusals = V.audit.filter(e => e.action === "refused").length;
+    let h = `<h1>Admin</h1><p class="lede">Every audit, pull request, deadline check and notice is a background job with an idempotency key. Failures retry with backoff; a job that can never succeed waits in the error queue for an admin. Every action, and every refusal, is in a hash-chained audit log.</p>`;
+    h += `<div class="kpis">` + [[V.counts.done || 0, "jobs done"], [V.notable.length, "recovered after a failure"], [refusals, "refused by role"], [V.integrations.length, "integrations, all mocked here"], [V.verify.ok ? "intact" : "broken", "audit chain"]]
+      .map((k, i) => `<div class="card kpi"><b${i === 4 ? ` class="${V.verify.ok ? "okt" : "badt"}"` : ""}>${esc(k[0])}</b><span>${esc(k[1])}</span></div>`).join("") + `</div>`;
+    h += `<div class="two"><div class="card pad"><h2>Jobs</h2><table class="tbl"><thead><tr><th>Kind</th><th class="r">Done</th><th class="r">Retried</th></tr></thead><tbody>` + V.kinds.map(k => `<tr><td class="mono">${esc(k.kind)}</td><td class="r">${k.done}</td><td class="r">${k.retried || "·"}</td></tr>`).join("") + `</tbody></table>` +
+      `<h2 style="margin-top:16px">Failures</h2>` + V.notable.map(j => `<div class="jr"><span class="mono">#${j.id} ${esc(j.kind)} ${esc(j.what)}</span> <span class="tag">done on attempt ${j.attempts}</span><div class="small soft">${esc(j.at)}: ${esc(j.error)}. Retried after 5 minutes with the same branch name, so no second pull request was opened.</div></div>`).join("") +
+      `<h2 style="margin-top:16px">Settings</h2><table class="tbl"><tbody>` + Object.keys(V.settings).map(k => `<tr><td class="mono">${k}</td><td class="mono">${esc(typeof V.settings[k] === "object" ? Object.entries(V.settings[k]).map(e => e[0] + " " + e[1] + "d").join(", ") : V.settings[k])}</td></tr>`).join("") + `</tbody></table></div>`;
+    h += `<div><div class="card pad"><h2>Who may do what</h2><table class="tbl mx"><thead><tr><th>Permission</th>` + R.roles.map(r => `<th class="c">${esc(r)}</th>`).join("") + `</tr></thead><tbody>` + Object.keys(R.actions).map(p => `<tr><td class="mono">${esc(p)}</td>` + R.actions[p].map(x => `<td class="c">${x ? '<span class="okt">●</span>' : '<span class="soft">·</span>'}</td>`).join("") + `</tr>`).join("") + `</tbody></table><p class="small soft">On top of the roles, each fix names its approvals: the accessibility lead on every fix, the brand owner as well on anything that changes the look.</p></div>` +
+      `<div class="card pad" style="margin-top:16px"><h2>Integrations</h2><table class="tbl"><tbody>` + V.integrations.map(a => `<tr><td><b>${esc(a.name)}</b></td><td><span class="tag">${a.mode}</span></td><td class="r mono">${a.calls}</td><td class="small soft mono">${esc(a.env.join(" "))}</td></tr>`).join("") + `</tbody></table></div></div></div>`;
+    h += `<div class="card pad" style="margin-top:16px"><h2>Audit log, newest first</h2><div class="audit">` + V.audit.slice(0, 16).map(e => {
+      const d = e.detail || {}, extra = d.why || d.editor || d.error || (d.to !== undefined ? (typeof d.to === "string" ? d.to : JSON.stringify(d.to)) : "") || (d.pr ? "PR #" + d.pr : "") || (d.run ? "by " + d.run : "") || (d.due ? "due " + d.due : "");
+      return `<div class="arow"><span class="mono soft">${esc(e.at)}</span><span class="act${e.action === "refused" ? " badt" : ""}">${esc(e.action)}</span><span>${esc(U[e.actor] ? U[e.actor].name : e.actor)}${e.target ? ` <span class="soft">${esc(e.target)}</span>` : ""}${extra ? `<div class="small soft">${esc(String(extra).slice(0, 110))}</div>` : ""}</span><span class="mono soft">${esc(e.hash)}</span></div>`;
+    }).join("") + `</div></div>`;
+    h += `<div class="card pad" style="margin-top:16px"><h2>Structured logs</h2><pre class="logs">${V.logs.slice(-14).map(l => esc(JSON.stringify(l))).join("\n")}</pre></div>`;
+    $("#view").innerHTML = h;
+  }
+
   function render() {
     const r = route();
     renderChrome(r);
     if (r.v !== "lens") frameWin = null;
-    ({ journey: viewJourney, lens: viewLens, barriers: viewBarriers, queue: viewQueue, report: viewReport, evals: viewEvals })[r.v](r);
+    ({ journey: viewJourney, lens: viewLens, barriers: viewBarriers, queue: viewQueue, report: viewReport, evals: viewEvals, monitor: viewMonitor, admin: viewAdmin })[r.v](r);
     const key = location.hash.split("/")[0];
     if (key !== last) { $("#view").focus({ preventScroll: true }); window.scrollTo(0, 0); last = key; }
   }

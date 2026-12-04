@@ -1,4 +1,4 @@
-# Curbcut: an accessibility audit that shows who gets stuck, and proves its fixes
+# Curbcut: accessibility audit and monitoring that shows who gets stuck, proves its fixes and keeps the statement true
 
 Curbcut audits a website against WCAG 2.2 AA and answers the question a business actually has: can everyone finish the thing the site is for? It walks the booking journey as six groups of people (screen reader users, keyboard users, low vision, limited dexterity, Deaf or hard of hearing, cognitive) and shows where each one is blocked. Findings are traced to root causes, so a fault in the shared header is one item, not one per page. Every fix is applied to a copy of the site and audited again before anyone sees it, so "resolves" is measured, not promised. Claude drafts the words (alt text, link text, button names); code checks each draft against the facts on file. The accessibility lead approves every fix, the brand owner also approves anything that changes the look and may pick a brand colour that still passes, and the front-end lead ships each fix once as a pull request. The client signs the accessibility statement the European Accessibility Act asks for.
 
@@ -9,7 +9,8 @@ The demo audits a made-up ferry operator, Saltmarsh Ferries, whose site has the 
 - look at each page through five lenses: barriers, what a screen reader says (it can read it aloud), where the Tab key goes, low vision, and the page after every fix;
 - review the fix queue: before and after, Claude's draft and its checks, the colour options with live contrast, approvals and the pull request;
 - approve, reject with a reason, pick a colour, assign tickets and ship, and watch the score, the journey and the conformance table move;
-- mark the accessibility statement ready and sign it as the client.
+- mark the accessibility statement ready and sign it as the client;
+- open **Monitoring** for the month after the audit: every audit with the journey, a CMS publish that blocked keyboard users caught within a minute, deadlines and the statement signed again; and **Admin** for jobs, roles, integrations, the audit log and structured logs.
 
 ![The booking journey: who is blocked at which step](docs/screenshots/journey.png)
 
@@ -32,11 +33,42 @@ python -m curbcut eval                       # planted faults found, control pag
 python -m curbcut check page.html site.css   # audit one saved page with its stylesheet
 python -m curbcut site                       # rebuild the live demo
 pip install -r requirements.txt && python -m pytest -q
+docker compose up --build                    # the service and its API
 ```
 
 Python 3.9+ with the standard library. The tests also use Node.js, to check that the contrast maths in the page matches Python's. No API key is needed: Claude's drafts are recorded in `curbcut/recorded.json`. With `CURBCUT_LIVE=1` and `ANTHROPIC_API_KEY`, `curbcut/live.py` asks Claude for each draft from the image and its notes, and the same checks apply. Shipping to a real repository uses a GitHub token and `SITE_REPO` (see `.env.example`); the demo records pull requests in a mock.
 
 The rules read the HTML and the stylesheet without a browser, so they see the styles the CSS sets, not what scripts change at runtime. For a production audit the same root causes, fixes and review flow would run on findings from a real browser (Playwright with axe-core), plus the manual checks the report lists.
+
+## The service
+
+The audit is one moment; a site changes every week. The service keeps watching (`curbcut/service.py`, FastAPI in `curbcut/api.py`, SQLite through `curbcut/platform`):
+
+- **Audit on publish.** The CMS webhook queues an audit of the published page within a minute; the whole site is audited every Monday. Findings are compared with the last audit by fingerprint (rule, page, element). If a step of the booking journey gets worse for a group of people, an alert names the step, the people and the edit that caused it, and closes itself when a later audit shows everyone through again.
+- **Ship, then verify.** Each approved fix goes out as one pull request through its own job; the branch name is the idempotency key, so a GitHub timeout retries without opening a second pull request. A fix whose source changed since the audit goes to the error queue instead. An hour later a re-audit checks that every finding the fix was meant to clear is gone; a fix that stops holding later is flagged.
+- **Deadlines.** Every open root cause gets a deadline by impact (critical 14 days, serious 30, moderate 60). A daily job marks what is overdue and emails the client, naming who it is assigned to.
+- **A statement that stays true.** The signed accessibility statement is stored with the conformance it describes. If an audit finds the site worse or better, it is marked for review; if the site goes back to what was signed, it returns to signed. A new version needs the lead and the client again.
+- **Roles and audit.** Accessibility lead, brand owner, front-end lead, client and admin. Every action and every refusal is written to a hash-chained audit log. Jobs, errors (retry or drop), settings and structured JSON logs are in the admin view and the API.
+- **Adapters.** The CMS webhook, the page fetcher, GitHub, Jira, Slack, email and Claude are interfaces with a mock (for the demo, tests and failure drills) and a live client that reads its credentials from the environment.
+
+The demo month (`demo_run`): the baseline on Fri 4 Dec, approvals (the client is refused, and only the front-end lead ships), every fix shipped at 14:00 and verified at 15:00, the statement signed at 16:00. On Wed 9 Dec a marketer publishes a "winter code" box built from a div; the page is audited at once, keyboard, screen reader and limited dexterity users are blocked at "Choose route and date", and the statement goes back for review; the front-end lead swaps it for a button by 11:50 and both return to normal. The captions ticket is due on 18 Dec, escalated on the 19th and closed on Mon 21 Dec, when the statement is signed again with no automated criterion open.
+
+```bash
+docker compose up --build                     # the API on http://localhost:8010, data in ./var
+curl -H "X-User: priya" localhost:8010/api/deadlines
+```
+
+| Endpoint | Who |
+|---|---|
+| `GET /api/fixes`, `/api/runs`, `/api/journey`, `/api/alerts`, `/api/shipped`, `/api/deadlines`, `/api/statement` | everyone |
+| `POST /api/fixes/{id}/approve`, `/api/fixes/{id}/colour` | accessibility lead, brand owner (each fix names its approvals) |
+| `POST /api/fixes/{id}/ship` | front-end lead |
+| `POST /api/tickets/{id}/assign`, `/api/statement/ready` | accessibility lead |
+| `POST /api/statement/sign` | client |
+| `POST /api/audits` | accessibility lead, front-end lead, admin |
+| `POST /api/webhooks/cms` | the CMS (signed with `CMS_WEBHOOK_SECRET`) |
+| `POST /api/errors/{job}/retry`, `/drop`, `PUT /api/settings/{key}` | admin |
+| `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs`, `/api/health` | everyone (health needs no user) |
 
 ## How it works
 
@@ -48,6 +80,8 @@ The rules read the HTML and the stylesheet without a browser, so they see the st
 | Fixes | `curbcut/fixes.py` | Fixes and tickets, colour options, draft checks and the re-audit proof |
 | Review | `curbcut/review.py` | Approvals by role, colour choice, reject, assign, ship once as a pull request, statement sign-off |
 | Report | `curbcut/report.py` | The accessibility statement and tickets |
+| Service | `curbcut/service.py` | Audits on publish and weekly, pull request jobs, verification, alerts, deadlines, the statement, roles and audit |
+| API | `curbcut/api.py` | The REST API over the service, and the CMS webhook |
 | Demo site | `curbcut/site.py` | Saltmarsh Ferries, with planted faults and clean control pages |
 | Evals | `curbcut/evals.py` | Planted faults found, no false positives on controls, contrast, draft and guardrail cases |
 | Contrast | `web/contrast.js` | The page's live contrast; `tests/test_parity.py` requires the same result as Python |

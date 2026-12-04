@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: "20"
       - run: pip install -r requirements.txt
-      - name: Tests (rules, contrast maths, root causes, fix proofs, approvals, JS parity)
+      - name: Tests (rules, contrast maths, root causes, fix proofs, approvals, service, API, JS parity)
         run: python -m pytest -q
       - name: Evals against planted faults
         run: python -m curbcut eval > /dev/null

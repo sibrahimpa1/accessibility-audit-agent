@@ -1,0 +1,8 @@
+services:
+  curbcut:
+    build: .
+    ports: ["8010:8000"]
+    env_file: [.env]
+    environment:
+      CURBCUT_DB: /app/var/service.db
+    volumes: ["./var:/app/var"]
