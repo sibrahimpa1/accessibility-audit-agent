@@ -1,0 +1,72 @@
+# Curbcut: an accessibility audit that shows who gets stuck, and proves its fixes
+
+Curbcut audits a website against WCAG 2.2 AA and answers the question a business actually has: can everyone finish the thing the site is for? It walks the booking journey as six groups of people (screen reader users, keyboard users, low vision, limited dexterity, Deaf or hard of hearing, cognitive) and shows where each one is blocked. Findings are traced to root causes, so a fault in the shared header is one item, not one per page. Every fix is applied to a copy of the site and audited again before anyone sees it, so "resolves" is measured, not promised. Claude drafts the words (alt text, link text, button names); code checks each draft against the facts on file. The accessibility lead approves every fix, the brand owner also approves anything that changes the look and may pick a brand colour that still passes, and the front-end lead ships each fix once as a pull request. The client signs the accessibility statement the European Accessibility Act asks for.
+
+**Live demo: https://sibrahimpa1.github.io/accessibility-audit-agent/**
+
+The demo audits a made-up ferry operator, Saltmarsh Ferries, whose site has the faults real sites have: a logo link with no name, placeholder-only form fields, an icon button with no name, a date picker built from a div that the keyboard can't reach, focus outlines removed in the navigation, grey text that fails contrast, "Read more" links, a hero image whose alt text is a file name, a video with no captions, a checkout page that blocks zoom, a help page with no language or title, and more. Switch between Priya (accessibility lead), Ines (brand), Tom (front-end lead) and Ruth (the client) at the top right. You can:
+- see which groups can't get through which booking step, and open any square on the page itself;
+- look at each page through five lenses: barriers, what a screen reader says (it can read it aloud), where the Tab key goes, low vision, and the page after every fix;
+- review the fix queue: before and after, Claude's draft and its checks, the colour options with live contrast, approvals and the pull request;
+- approve, reject with a reason, pick a colour, assign tickets and ship, and watch the score, the journey and the conformance table move;
+- mark the accessibility statement ready and sign it as the client.
+
+![The booking journey: who is blocked at which step](docs/screenshots/journey.png)
+
+## What it does
+
+- **Rules in code.** Rules with axe-style ids, each mapped to a WCAG 2.2 success criterion, level and impact: image alt, link and button names, form labels, contrast (computed from the stylesheet, with inherited colours and backgrounds), focus visibility, keyboard reachability, target size, heading order, link purpose, page language and title, zoom, table headers, captions and content hidden from screen readers. Every finding carries its evidence and the exact element.
+- **Root causes.** Findings are grouped by rule and source signature (a CSS selector, a template element), so the same fault on every page is one cause with a scope: sitewide, several pages or one page. The score charges each cause once by impact, plus a little for every extra page.
+- **Who gets stuck.** For each booking step and each group of people: blocked, hard, friction or gets through, from the worst finding that affects them.
+- **What assistive technology meets.** The screen reader transcript in reading order and every Tab stop, with the finding behind each odd line or invisible stop, and the controls Tab never reaches.
+- **Fixes proved by re-audit.** Each fix is applied alone to a copy of the site, which is audited again. It lists what it resolves and must introduce nothing. Contrast fixes compute the nearest colour that passes on every background the selector sits on, and offer brand palette colours that pass too. Captions become a ticket, because they need a person.
+- **Checked drafts.** Claude's alt text must say what the image shows without "image of", use only facts in the image notes, and leave decorative images empty; link text must name where it goes. A draft that fails is held back with its reasons and a plain fallback built from the facts is used.
+- **Two keys, ship once.** The accessibility lead approves every fix; colour, focus ring and size changes also need the brand owner, and a new colour sends the fix back to the lead. Only the front-end lead ships, one pull request per fix with the branch name as its key, so a retry opens nothing new. A fix whose source changed since the audit is refused until the site is audited again.
+- **Report.** A WCAG 2.2 conformance table before and now, an accessibility statement built from what is still open, Jira-style tickets with acceptance criteria, and the criteria that still need a manual test.
+
+## Run it
+
+```bash
+python -m curbcut demo                       # audit, root causes, journey, fixes and a shipped run on the demo site
+python -m curbcut eval                       # planted faults found, control pages clean, contrast, draft and guardrail cases
+python -m curbcut check page.html site.css   # audit one saved page with its stylesheet
+python -m curbcut site                       # rebuild the live demo
+pip install -r requirements.txt && python -m pytest -q
+```
+
+Python 3.9+ with the standard library. The tests also use Node.js, to check that the contrast maths in the page matches Python's. No API key is needed: Claude's drafts are recorded in `curbcut/recorded.json`. With `CURBCUT_LIVE=1` and `ANTHROPIC_API_KEY`, `curbcut/live.py` asks Claude for each draft from the image and its notes, and the same checks apply. Shipping to a real repository uses a GitHub token and `SITE_REPO` (see `.env.example`); the demo records pull requests in a mock.
+
+The rules read the HTML and the stylesheet without a browser, so they see the styles the CSS sets, not what scripts change at runtime. For a production audit the same root causes, fixes and review flow would run on findings from a real browser (Playwright with axe-core), plus the manual checks the report lists.
+
+## How it works
+
+| Part | File | What it decides |
+|---|---|---|
+| Page model | `curbcut/dom.py` | Parsed HTML, CSS selectors, computed colour and background, contrast and the nearest passing colour |
+| Rules | `curbcut/rules.py` | Every finding, its WCAG criterion, impact and who it affects |
+| Audit | `curbcut/audit.py` | Root causes, the score, the screen reader transcript, Tab stops, the journey and conformance |
+| Fixes | `curbcut/fixes.py` | Fixes and tickets, colour options, draft checks and the re-audit proof |
+| Review | `curbcut/review.py` | Approvals by role, colour choice, reject, assign, ship once as a pull request, statement sign-off |
+| Report | `curbcut/report.py` | The accessibility statement and tickets |
+| Demo site | `curbcut/site.py` | Saltmarsh Ferries, with planted faults and clean control pages |
+| Evals | `curbcut/evals.py` | Planted faults found, no false positives on controls, contrast, draft and guardrail cases |
+| Contrast | `web/contrast.js` | The page's live contrast; `tests/test_parity.py` requires the same result as Python |
+
+## Design choices
+
+- **Start from people, not the checklist.** "Screen reader users can't choose a date" is what gets a fix funded. The first screen is the journey; the WCAG numbers are one click away.
+- **Show the page, not a table.** The lens renders the audited page itself and marks each element, so a developer sees exactly what to change and a client sees why it matters.
+- **Code decides, Claude drafts.** Whether text passes 4.5:1 has a right answer, so code decides. Claude writes the alt text and link names, and code checks them, because a wrong fact in alt text misleads the people it is meant to help.
+- **Root causes over rows.** One template fault is one fix and one pull request.
+- **Prove, then ship.** A fix is shown with what the re-audit says it clears. Anything that changes the look needs the brand owner too, so accessibility fixes don't get reverted for looking off-brand.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![The page lens: barriers marked on the booking page](docs/screenshots/lens.png) | ![The fix queue: a contrast fix with brand colour options](docs/screenshots/queue.png) |
+| ![Root causes grouped by WCAG principle](docs/screenshots/barriers.png) | ![The report: conformance before and now, and the statement](docs/screenshots/report.png) |
+
+## License
+
+MIT, see [LICENSE](LICENSE). The company, its people and its website are made up.

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curbcut: accessibility audit</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<div class="banner" role="note">Demo on synthetic data: Saltmarsh Ferries and its team are made up, Claude's drafts are replayed, pull requests go to a mock repo. <a href="https://github.com/sibrahimpa1/accessibility-audit-agent">Source on GitHub</a></div>
+<header class="top">
+  <a class="brand" href="#journey" aria-label="Curbcut, back to the journey"><span class="ramp" aria-hidden="true"></span>Curbcut</a>
+  <div class="site"><span class="mono" id="domain"></span><span id="audited"></span></div>
+  <nav class="tabs" aria-label="Views">
+    <a href="#journey" data-v="journey">Journey</a>
+    <a href="#lens" data-v="lens">Page lens</a>
+    <a href="#barriers" data-v="barriers">Barriers</a>
+    <a href="#queue" data-v="queue">Fix queue <span class="count" id="qcount"></span></a>
+    <a href="#report" data-v="report">Report</a>
+    <a href="#evals" data-v="evals">Evals</a>
+  </nav>
+  <div class="as" role="group" aria-label="Viewing as" id="as"></div>
+</header>
+<div class="status" id="status" aria-live="polite"></div>
+<main id="view" tabindex="-1"></main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>/*DATA*/</script>
+<script>/*CONTRAST*/</script>
+<script>/*APP*/</script>
+</body>
+</html>

@@ -45,8 +45,15 @@ def main(argv):
     elif cmd == "site":
         from . import sitebuild
         print("wrote", sitebuild.build())
+    elif cmd == "check" and len(argv) > 2:
+        from . import rules as R
+        css = "".join(open(f).read() for f in argv[3:])
+        findings, _ = R.check_page("/", open(argv[2]).read(), css)
+        for f in findings:
+            print(f"[{f['impact']:8}] WCAG {f['sc']:6} {f['rule']:16} {f['evidence']}")
+        sys.exit(1 if any(f["impact"] in ("critical", "serious") for f in findings) else 0)
     else:
-        print("usage: python -m curbcut [demo|eval|site]")
+        print("usage: python -m curbcut [demo|eval|site|check page.html [style.css ...]]")
         sys.exit(2)
 
 

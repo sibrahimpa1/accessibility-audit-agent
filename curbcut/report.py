@@ -14,7 +14,8 @@ def statement(conformance, causes, fixed=()):
              "What isn't accessible yet:"]
     for c in open_causes:
         where = "every page" if c["scope"] == "sitewide" else ", ".join(c["pages"][:3]) + (" …" if len(c["pages"]) > 3 else "")
-        lines.append(f"- {c['title']} ({where}). WCAG {c['sc']}.")
+        what = c["title"] + (f" in {c['sig'].split(' ')[0]}" if c["rule"] == "color-contrast" else "")
+        lines.append(f"- {what} ({where}). WCAG {c['sc']}.")
     lines += ["Some criteria can only be checked by a person (" + ", ".join(list(R.MANUAL)[:5]) + " and others); "
               "they were not part of this automated audit.",
               "Tell us if something stops you: call the harbour office or use the contact form, and we will help you book.",
