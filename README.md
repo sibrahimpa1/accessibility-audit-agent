@@ -100,4 +100,4 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8010/api/plan?hours=12
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The typeface is Atkinson Hyperlegible Next, under the [SIL Open Font License](web/fonts/OFL.txt). The company, its people and its website are made up.
+MIT, see [LICENSE](LICENSE). The typeface is Plus Jakarta Sans, under the [SIL Open Font License](web/fonts/OFL.txt); the icons are from [Lucide](web/icons-LICENSE.txt) (ISC). The company, its people and its website are made up.

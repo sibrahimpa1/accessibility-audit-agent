@@ -150,10 +150,10 @@ def svc_payload():
 
 def build(out=ROOT / "site" / "index.html"):
     read = lambda f: (WEB / f).read_text(encoding="utf-8")  # noqa: E731
-    font = base64.b64encode((WEB / "fonts" / "atkinson-next.woff2").read_bytes()).decode()
+    font = base64.b64encode((WEB / "fonts" / "plus-jakarta-sans.woff2").read_bytes()).decode()
     frame = read("frame.js")
     data = json.dumps(dict(tidy(payload()), frame=frame), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
-    scripts = {"/*DATA*/": "window.CURB = " + data + ";", "/*CONTRAST*/": read("contrast.js"), "/*CORE*/": read("core.js"), "/*BOARD*/": read("board.js"), "/*APP*/": read("app.js")}
+    scripts = {"/*DATA*/": "window.CURB = " + data + ";", "/*ICONS*/": read("icons.js"), "/*CONTRAST*/": read("contrast.js"), "/*CORE*/": read("core.js"), "/*BOARD*/": read("board.js"), "/*APP*/": read("app.js")}
     # only these exact scripts may run, here and in the frames, which inherit the policy
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(x.encode()).digest()).decode() + "'" for x in [*scripts.values(), frame])
     csp = f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"

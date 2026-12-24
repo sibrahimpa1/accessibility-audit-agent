@@ -137,6 +137,14 @@
     return once("plan" + JSON.stringify([S.ops, fixes, S.plan]), () => Core.plan(v.findings, v.causes, fixes, STEPS, S.plan.hours, S.plan.must));
   }
   function planned(S, order) { return auditOf(order.reduce((web, id) => Core.applyFix(web, fixOps(S, fixById[id])), site(S))); }
+  /* What each number of hours buys: the score and the groups through after the best release that fits. */
+  function curve(S) {
+    const open = D.fixes.filter(f => !["shipped", "rejected", "cleared"].includes(status(S, f)));
+    return once("curve" + JSON.stringify([S.ops, S.plan.must, open.map(f => [f.id, S.fx[f.id].hours, S.fx[f.id].colour])]), () => Array.from({ length: 41 }, (_, h) => {
+      const v = planned(S, plan(Object.assign({}, S, { plan: { hours: h, must: S.plan.must } })).order);
+      return { h, score: v.score, through: Object.keys(T.people).filter(g => v.journey.every(j => j.people[g].status !== "blocked")).length };
+    }));
+  }
   const allFixed = S => planned(S, D.fixes.filter(f => !["shipped", "cleared"].includes(status(S, f))).map(f => f.id));
   function report(S) {
     const v = view(S), ex = inForce(S), rows = Core.rows(v.conformance, v.causes, S.manual, focusIssues(S), ex.map(e => e.cause));
@@ -227,5 +235,5 @@
   /* Runs an action on a copy, so a refused one changes nothing. */
   function act(S, name, ...args) { const next = clone(S), msg = acts[name](next, ...args); return [next, msg]; }
 
-  return { core: Core, cut, hunks, D, T, STEPS, PATHS, RESULTS, ROLE, fixById, pullBy, fresh, load, act, role, site, view, base, auditOf, status, lacks, mine, clears, fixFor, fixOps, colourOf, gate, gateFor, focusIssues, plan, planned, allFixed, report, statement, inForce, due };
+  return { core: Core, cut, hunks, D, T, STEPS, PATHS, RESULTS, ROLE, fixById, pullBy, fresh, load, act, role, site, view, base, auditOf, status, lacks, mine, clears, fixFor, fixOps, colourOf, gate, gateFor, focusIssues, plan, planned, curve, allFixed, report, statement, inForce, due };
 });
