@@ -13,6 +13,13 @@
     POST /api/webhooks/cms {path, editor, html}  the CMS published a page: audit it now (signed)
     GET  /api/runs, /api/journey, /api/alerts, /api/shipped, /api/deadlines, /api/statement
     POST /api/statement/ready, /api/statement/sign {version}
+    GET  /api/plan?hours=12&must=keyboard        the fixes that let most people through in the hours there are
+    GET  /api/pulls, /api/pulls/{n}; POST /api/pulls {number, title, edits}, /api/pulls/{n}/merge
+    PUT  /api/gate/policy {block_at, focus}
+    GET  /api/focus?path=/book; PUT the same {expected, version}
+    GET  /api/exceptions; POST {cause, ground, reason, instead, until}, /api/exceptions/{id}/accept|decline|withdraw
+    PUT  /api/criteria/{sc} {result, note}       a manual test result
+    GET  /api/report.json, /api/report.csv, /api/report.html
     GET  /api/jobs, /api/errors, /api/audit, /api/logs
     POST /api/errors/{job}/retry|drop, PUT /api/settings/{key}, POST /api/worker/run
     GET  /healthz, /readyz                       no token needed
@@ -29,10 +36,11 @@ from contextlib import asynccontextmanager
 
 try:
     from fastapi import Body, Depends, FastAPI, HTTPException, Request
-    from fastapi.responses import JSONResponse
+    from fastapi.responses import HTMLResponse, JSONResponse, Response
 except ImportError:  # pragma: no cover
     FastAPI = None
 
+from . import audit as A, fixes as F, report as Rp
 from .platform.auth import Forbidden, HeaderAuth, TokenAuth, check_webhook
 from .platform.store import Conflict
 from .service import Service
@@ -239,6 +247,75 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
     def statement_sign(body: dict = Body(default={}), user: str = Depends(who)):
         guard(svc.sign_statement, user, body.get("version"))
         return svc.s.get("statement", "current")
+
+    @app.get("/api/plan")
+    def plan(hours: float = 12, must: str = "", user: str = may("read")):
+        return guard(svc.plan, user, hours, [m for m in must.split(",") if m])
+
+    @app.get("/api/pulls")
+    def pulls(user: str = may("read")):
+        return [dict({k: r[k] for k in ("number", "title", "author", "opened", "verdict")}, status=r["_status"]) for r in svc.s.list("gate")]
+
+    @app.get("/api/pulls/{number}")
+    def pull(number: int, user: str = may("read")):
+        return guard(svc.pull, number)
+
+    @app.post("/api/pulls", status_code=201)
+    def open_pull(body: dict = Body(...), user: str = Depends(who)):
+        return guard(svc.open_pull, user, body)
+
+    @app.post("/api/pulls/{number}/merge")
+    def merge_pull(number: int, user: str = Depends(who)):
+        return guard(svc.merge_pull, user, number)
+
+    @app.put("/api/gate/policy")
+    def policy(body: dict = Body(...), user: str = Depends(who)):
+        guard(svc.set_policy, user, body)
+        return svc.s.setting("gate_policy")
+
+    @app.get("/api/focus")
+    def focus_get(path: str, user: str = may("read")):
+        return guard(svc.focus_view, path)
+
+    @app.put("/api/focus")
+    def focus_put(path: str, body: dict = Body(...), user: str = Depends(who)):
+        return guard(svc.set_focus, user, path, body.get("expected"), body.get("version"))
+
+    @app.get("/api/exceptions")
+    def exceptions(user: str = may("read")):
+        return svc.s.list("exception")
+
+    @app.post("/api/exceptions", status_code=201)
+    def propose(body: dict = Body(...), user: str = Depends(who)):
+        return guard(svc.propose_exception, user, body)
+
+    @app.post("/api/exceptions/{eid}/{what}")
+    def decide(eid: str, what: str, body: dict = Body(default={}), user: str = Depends(who)):
+        if what == "withdraw":
+            guard(svc.withdraw_exception, user, eid)
+        elif what in ("accept", "decline"):
+            guard(svc.decide_exception, user, eid, what == "accept", body.get("note", ""))
+        else:
+            raise HTTPException(404, "Use accept, decline or withdraw.")
+        return svc.s.get("exception", eid)
+
+    @app.put("/api/criteria/{sc}")
+    def criterion(sc: str, body: dict = Body(...), user: str = Depends(who)):
+        guard(svc.record_manual, user, sc, body.get("result"), body.get("note", ""))
+        return svc.s.get("manual", sc)
+
+    @app.get("/api/report.{kind}")
+    def report(kind: str, user: str = may("read")):
+        res = A.run(F.copy(svc.web))
+        rows, doc = svc.rows(res), svc.statement_doc(res)
+        if kind == "csv":
+            return Response(Rp.to_csv(rows), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="conformance.csv"'})
+        if kind == "html":
+            return HTMLResponse(Rp.to_html(rows, doc, "Accessibility conformance report", f"WCAG 2.2 level A and AA, {len(res['web']['pages'])} pages"),
+                                headers={"Content-Disposition": 'attachment; filename="conformance.html"'})
+        if kind == "json":
+            return {"criteria": rows, "standing": Rp.standing(rows), "statement": doc}
+        raise HTTPException(404, "Use json, csv or html.")
 
     @app.post("/api/worker/run")
     def run_worker(user: str = may("jobs.run")):

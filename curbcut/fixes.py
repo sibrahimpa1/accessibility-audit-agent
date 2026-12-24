@@ -13,6 +13,8 @@ from . import audit, dom, rules as R, site as S
 
 RECORDED = json.loads((Path(__file__).parent / "recorded.json").read_text())
 SOCIAL = {"fb": "Facebook", "ig": "Instagram", "x": "X"}
+HOURS = {"style": 1.0, "markup": 1.5, "content": 0.5, "page": 0.5, "ticket": 6.0}  # a first estimate; the lead can change it
+SLOW = {"keyboard": 3.0}  # a real control needs its behaviour tested too
 TWO_KEYS = {"style"}  # visual changes also need the brand owner
 NUM = re.compile(r"\d[\d,.]*")
 
@@ -95,7 +97,7 @@ def _fix(fid, cause, title, kind, ops, note, source="code", draft=None, ticket=F
     approvals = [] if ticket else (["a11y", "brand"] if kind in TWO_KEYS else ["a11y"])
     return {"id": fid, "causes": [cause["id"]], "title": title, "kind": kind, "ops": ops, "note": note, "source": source,
             "draft": draft, "ticket": ticket, "approvals": approvals, "pages": cause["pages"], "sc": cause["sc"],
-            "rule": cause["rule"], "impact": cause["impact"]}
+            "rule": cause["rule"], "impact": cause["impact"], "hours": SLOW.get(cause["rule"], HOURS[kind])}
 
 
 def build(cause, web, findings):
@@ -311,7 +313,7 @@ def propose(web, findings, causes):
         if fx is None:
             continue
         if fx["draft"] and fx["draft"]["source"] == "none":
-            fx["ticket"], fx["approvals"], fx["ops"] = True, [], []
+            fx["ticket"], fx["approvals"], fx["ops"], fx["hours"] = True, [], [], HOURS["ticket"]
             fx["note"] += " Claude's draft failed its checks and there is nothing safe to fall back on, so a person writes it."
         res, intro = prove(web, fx, base)
         fx["resolves"] = [list(k) for k in res]

@@ -23,7 +23,11 @@ The demo audits a made-up ferry operator, Saltmarsh Ferries, whose site has the 
 - **Fixes proved by re-audit.** Each fix is applied alone to a copy of the site, which is audited again. It lists what it resolves and must introduce nothing. Contrast fixes compute the nearest colour that passes on every background the selector sits on, and offer brand palette colours that pass too. Captions become a ticket, because they need a person.
 - **Checked drafts.** Claude's alt text must say what the image shows without "image of", use only facts in the image notes, and leave decorative images empty; link text must name where it goes. A draft that fails is held back with its reasons and a plain fallback built from the facts is used.
 - **Two keys, ship once.** The accessibility lead approves every fix; colour, focus ring and size changes also need the brand owner, and a new colour sends the fix back to the lead. Only the front-end lead ships, one pull request per fix with the branch name as its key, so a retry opens nothing new. A fix whose source changed since the audit is refused until the site is audited again.
-- **Report.** A WCAG 2.2 conformance table before and now, an accessibility statement built from what is still open, Jira-style tickets with acceptance criteria, and the criteria that still need a manual test.
+- **Release plan.** Given the hours there are, which fixes let the most groups of people through the booking journey, in which order, and what the next group would cost.
+- **Pull request gate.** Main and the pull request are both audited and the difference is traced to the component behind it. Old barriers are carried, even when their markup was edited; new or worse ones block by policy. It offers a change when a re-audit proves it.
+- **Focus order.** The lead records the order Tab should visit on a page; audits and the gate compare with it and name only the stops that moved.
+- **Exceptions.** A register with ground (European Accessibility Act), alternative and end date, checked by rule, proposed by the lead and decided by the client. An exception never counts as conformance, and when it ends the barrier is overdue.
+- **Report.** All 55 WCAG 2.2 A and AA criteria with their EN 301 549 clauses, as CSV or HTML, and the accessibility statement. An automated pass is never reported as conformance: that takes a recorded manual test.
 
 ## Run it
 
@@ -31,6 +35,8 @@ The demo audits a made-up ferry operator, Saltmarsh Ferries, whose site has the 
 python -m curbcut demo                       # audit, root causes, journey, fixes and a shipped run on the demo site
 python -m curbcut eval                       # planted faults found, control pages clean, contrast, draft and guardrail cases
 python -m curbcut check page.html site.css   # audit one saved page with its stylesheet
+python -m curbcut gate dist-main dist-pr     # the gate on two built copies of your site; exit code 1 blocks
+python -m curbcut focus dist-main /book      # record a page's focus order for the gate's --config file
 python -m curbcut site                       # rebuild the live demo
 pip install -r requirements.txt && python -m pytest -q
 docker compose up --build                    # the service and its API
@@ -71,6 +77,11 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8010/api/deadlines
 | `POST /api/fixes/{id}/ship` | front-end lead |
 | `POST /api/tickets/{id}/assign`, `/api/statement/ready` | accessibility lead |
 | `POST /api/statement/sign` | client |
+| `GET /api/plan`, `/api/pulls`, `/api/focus`, `/api/exceptions`, `/api/report.{json,csv,html}` | everyone |
+| `POST /api/pulls` | front-end lead, accessibility lead, brand owner |
+| `POST /api/pulls/{n}/merge` | front-end lead, only when the gate passes |
+| `PUT /api/focus`, `/api/gate/policy`, `/api/criteria/{sc}`, `POST /api/exceptions` | accessibility lead |
+| `POST /api/exceptions/{id}/accept`, `/decline` | client |
 | `POST /api/audits` | accessibility lead, front-end lead, admin |
 | `POST /api/webhooks/cms` | the CMS (signed with `CMS_WEBHOOK_SECRET`) |
 | `POST /api/errors/{job}/retry`, `/drop`, `PUT /api/settings/{key}` | admin |
@@ -87,6 +98,10 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8010/api/deadlines
 | Audit | `curbcut/audit.py` | Root causes, the score, the screen reader transcript, Tab stops, the journey and conformance |
 | Fixes | `curbcut/fixes.py` | Fixes and tickets, colour options, draft checks and the re-audit proof |
 | Review | `curbcut/review.py` | Approvals by role, colour choice, reject, assign, ship once as a pull request, statement sign-off |
+| Release plan | `curbcut/plan.py` | The best set of fixes for the hours, and their order |
+| Gate | `curbcut/gate.py`, `curbcut/focus.py` | What a pull request makes worse, and the focus order |
+| Exceptions | `curbcut/exceptions.py` | What each ground needs, and when an exception ends |
+| Browser engine | `web/core.js` | The same audit, gate, plan and report rules in JavaScript; `tests/test_parity.py` compares them |
 | Report | `curbcut/report.py` | The accessibility statement and tickets |
 | Service | `curbcut/service.py` | Audits on publish and weekly, pull request jobs, verification, alerts, deadlines, the statement, roles and audit |
 | API | `curbcut/api.py` | The REST API over the service, and the CMS webhook |

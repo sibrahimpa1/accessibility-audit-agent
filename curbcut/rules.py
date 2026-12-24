@@ -114,6 +114,10 @@ def _px(v):
     return float(m.group(1)) if m else None
 
 
+def _or_auto(v):
+    return "auto" if v is None else f"{v:g}"
+
+
 def check_page(path, html, css):
     root = dom.parse(html)
     rules = dom.parse_css(css)
@@ -183,7 +187,7 @@ def check_page(path, html, css):
             w, h = size("width"), size("height")
             if (w is not None and w < 24) or (h is not None and h < 24):
                 src = next(st[k][1] for k in ("width", "min-width", "height", "min-height") if k in st)
-                add("target-size", n, src, f"{w:g} × {h:g} px target (needs at least 24 × 24)", css=src)
+                add("target-size", n, src, f"{_or_auto(w)} × {_or_auto(h)} px target (needs at least 24 × 24)", css=src)
 
         if n.tag == "table" and not any(c.tag == "th" for c in n.walk()):
             add("table-headers", n, n.raw, "no <th> cells; the first row is styled as headers but marked up as data")

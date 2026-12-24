@@ -1,22 +1,168 @@
+"""The browser engine (web/core.js) and Python must decide the same thing on the same input."""
+import itertools
 import json
+import random
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from curbcut import dom, fixes as F, audit
+from curbcut import audit, dom, exceptions as X, fixes as F, focus, gate, plan, report, sitebuild, site as S
+from curbcut import rules as R
 
 ROOT = Path(__file__).resolve().parent.parent
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+RES = audit.run()
+FIXES = F.propose(RES["web"], RES["findings"], RES["causes"])
+STEPS = [p for p, _ in S.JOURNEY]
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def js(cases):
+    data = json.dumps({"tables": sitebuild.tables(), "cases": cases})
+    out = subprocess.run(["node", str(ROOT / "tests" / "parity.js")], input=data, capture_output=True, text=True, encoding="utf-8")
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def plain(x):
+    return json.loads(json.dumps(x))
+
+
+def contracts():
+    after = F.apply_all(RES["web"], FIXES)
+    _, roots = audit.run_site(after)
+    return {p: focus.record(roots[p], after["css"]) for p in STEPS}
+
+
+def py_audit(web):
+    fs, roots = audit.run_site(web)
+    n = len(web["pages"])
+    tab = [audit.tab_path(roots[p], fs, web["css"])["stops"] for p in web["pages"]]
+    return plain({
+        "findings": [[f["rule"], f["path"], f["sig"], f["evidence"], f["node"], f["snippet"], f["impact"], f.get("css"), f.get("ratio")] for f in fs],
+        "causes": audit.causes(fs, n), "score": audit.score(fs), "journey": audit.journey(fs),
+        "conformance": [[c["sc"], c["status"], c["pages"]] for c in audit.conformance(fs)],
+        "sr": [audit.screen_reader(roots[p], [f for f in fs if f["path"] == p]) for p in web["pages"]],
+        "stops": [[[[s["key"], s["node"], s["label"]] for s in part] for part in focus.stops(roots[p], web["css"])] for p in web["pages"]],
+        "seen": [[[s["node"], s["visible_focus"], s["hidden"]] for s in t] for t in tab]})
+
+
 def test_contrast_in_the_page_matches_python():
-    res = audit.run()
-    pairs = [[f["fg"], f["bg"]] for f in res["findings"] if f["rule"] == "color-contrast"]
-    for fx in F.propose(res["web"], res["findings"], res["causes"]):
+    pairs = [[f["fg"], f["bg"]] for f in RES["findings"] if f["rule"] == "color-contrast"]
+    for fx in FIXES:
         if fx.get("swatch"):
             pairs += [[o["color"], b] for o in fx["swatch"]["options"] for b in fx["swatch"]["bgs"]]
-    out = subprocess.run(["node", str(ROOT / "tests" / "parity.js"), json.dumps(pairs)], capture_output=True, text=True, check=True)
-    js = json.loads(out.stdout)
-    assert js == [round(dom.contrast(a, b), 4) for a, b in pairs]
+    assert js([{"kind": "contrast", "pairs": pairs}])[0] == [round(dom.contrast(a, b), 4) for a, b in pairs]
+
+
+ODD = {"pages": {"/x": """<!DOCTYPE html><html lang=en><head><title>T &amp; Co</title><style>p{color:red}</style><script>if (a<b) x("</p>")</script></head>
+<body class='a  b'><!-- <img src=x> --><P ID=one>Fish &#38; chips &pound;5 &unknown;</P><div onclick="go()" tabindex=0>ok</div><div role=button onclick=go()>dead</div>
+<ul><li>one<li>two</ul><button disabled>off</button><button tabindex=3></button><input type=checkbox><label>Name <input name="n"></label>
+<table><tr><td>a<td>b</table><a href='/q' aria-labelledby="one two">x</a><b id="two">2</b><img alt="Photo of a cat" src=c.png><img alt src="d.png">
+<h2>H</h2><h4 style="color:#aaa">deep</h4><p hidden>no</p><span class="big soft">s</span><br/><svg/><i>after</i>
+<nav><a href="/1">Here.</a><a href="/1">more</a></nav></body></html>"""},
+       "css": """@import "x.css"; :root{--c:#999;--d:var(--c)} /* p{color:#fff} */ @media (max-width:9px){span{color:#fff}} .soft{color:var(--d)} span.big{font-size:2rem;font-weight:bold}
+#one{color:#888 !important} p{color:#000} nav > a{color:#bbb;width:20px} body a[href="/q"]{color:rgb(200, 200, 200)} i{color:rgba(0,0,0,.1)} button{min-width:10px}
+a:focus,button:focus{outline:0} button:focus-visible{outline:2px solid} li{background:url(x.png);color:#777}"""}
+
+
+def test_audit_matches_on_the_site_every_fix_every_pull_request_and_odd_markup():
+    webs = [RES["web"], F.apply_all(RES["web"], FIXES), ODD]
+    webs += [F.apply(F.copy(RES["web"]), fx) for fx in FIXES if not fx["ticket"]]
+    webs += [gate.head_of(RES["web"], p["edits"]) for p in S.PULLS]
+    got = js([{"kind": "audit", "web": w} for w in webs])
+    for w, g in zip(webs, got):
+        want = py_audit(w)
+        for part in want:
+            assert g.get(part) == want[part], (part, g.get("stack"))
+
+
+def test_applying_fixes_matches():
+    cases = [fx for fx in FIXES if not fx["ticket"]]
+    got = js([{"kind": "fix", "web": RES["web"], "ops": fx["ops"]} for fx in cases])
+    assert got == [F.apply(F.copy(RES["web"]), fx) for fx in cases]
+
+
+def test_gate_matches_for_every_pull_request_and_policy():
+    con, cases, want = contracts(), [], []
+    footer = next(f for f in FIXES if f["id"] == "F-contrast-footer")
+    moved = F.apply(F.copy(RES["web"]), footer)  # main changed under the footer pull request: a conflict
+    cover = [["keyboard", '<div class="promo-cta" onclick="applyWinterCode()">']]
+    for web, p, level, on in itertools.product((RES["web"], moved), S.PULLS, gate.LEVELS, (True, False)):
+        pol = {"block_at": level, "focus": on}
+        cases.append({"kind": "gate", "web": web, "edits": p["edits"], "policy": pol, "contracts": con, "covered": cover if on else []})
+        want.append(plain(gate.evaluate(web, p["edits"], pol, con, cover if on else [])))
+    got = js(cases)
+    assert got == want
+    assert {w["verdict"] for w in want} == {"pass", "fail", "conflict"}
+
+
+def test_focus_order_matches_on_shuffled_contracts():
+    rnd, cases, want = random.Random(7), [], []
+    for p in STEPS:
+        html, css = RES["web"]["pages"][p], RES["web"]["css"]
+        root = dom.parse(html)
+        for _ in range(25):
+            exp = focus.record(root, css)
+            rnd.shuffle(exp)
+            exp = exp[: rnd.randint(1, len(exp))] + [{"key": "main/name:gone", "label": "Gone"}]
+            cases.append({"kind": "order", "html": html, "css": css, "expected": exp})
+            want.append(plain(focus.compare(exp, root, css)))
+    assert js(cases) == want
+
+
+def test_plan_matches_for_every_budget():
+    fx = [{"id": f["id"], "hours": f["hours"], "clears": plan.clears(f, RES["findings"], RES["causes"])} for f in FIXES]
+    cases, want = [], []
+    for half in range(0, 68, 3):
+        for must in ([], ["deaf"], ["screen-reader", "keyboard"]):
+            args = {"findings": RES["findings"], "causes": RES["causes"], "fixes": fx, "steps": STEPS, "hours": half / 2, "must": must}
+            cases.append(dict(args, kind="plan"))
+            want.append(plain(plan.plan(**args)))
+    assert js(cases) == want
+
+
+def test_exception_rules_match():
+    today, cases, want = "2026-12-04", [], []
+    fix_of = {c: f for f in FIXES for c in f["causes"]}
+    for cause in RES["causes"]:
+        for ground, until, instead in itertools.product(list(X.GROUNDS) + ["none"], ["2026-12-04", "2026-12-20", "2027-03-01", "2040-01-01", "2026-02-30", None],
+                                                        ["", "Call the harbour office to book."]):
+            e = {"ground": ground, "until": until, "instead": instead, "reason": "Waiting for the new supplier contract.", "fix_cost": 900, "run_cost": 1e6, "funded": instead == ""}
+            f = fix_of.get(cause["id"])
+            args = {"e": e, "cause": cause, "fix": f, "findings": RES["findings"], "today": today}
+            if until in (None, "2026-02-30"):
+                want.append(X.problems(e, cause, f, RES["findings"], today))
+                cases.append(dict(args, kind="exception"))
+            else:
+                want.append([X.problems(e, cause, f, RES["findings"], today), X.state(dict(e, status="accepted"), today)])
+                cases.append(dict(args, kind="exception"))
+    got = js(cases)
+    for g, w, c in zip(got, want, cases):
+        assert (g[0] if c["e"]["until"] in (None, "2026-02-30") else g) == w
+
+
+def test_report_and_statement_match():
+    con = contracts()
+    _, roots = audit.run_site(RES["web"])
+    issues = {p: focus.compare(e, roots[p], RES["web"]["css"]) for p, e in con.items()}
+    cap = next(c for c in RES["causes"] if c["rule"] == "video-caption")
+    e = {"cause": X.key(cap), "ground": "burden", "until": "2026-12-20", "instead": "Read the <transcript>.", "status": "accepted"}
+    manual = {"2.1.2": {"result": "Supports", "note": "", "by": "Priya Nair"}, "1.4.10": {"result": "Partially supports", "note": '=HYPERLINK("x")', "by": "Priya Nair"},
+              "1.1.1": {"result": "Supports", "note": "", "by": "Priya Nair"}, "2.4.4": {"result": "Does not support", "note": "Worse by ear", "by": "Priya Nair"}}
+    after = audit.run(F.apply_all(RES["web"], FIXES))
+    cases, want = [], []
+    for r, man, ex, iss in ((RES, manual, [e], issues), (RES, {}, [], None), (after, {}, [], None),
+                            (after, {w[0]: {"result": "Supports", "note": "", "by": "P"} for w in report.WCAG}, [], None)):
+        rs = report.rows(r["conformance"], r["causes"], man, iss, {x["cause"] for x in ex})
+        doc = report.statement_doc(rs, r["causes"], ex, "2026-12-04")
+        want.append(plain([rs, report.standing(rs), report.to_csv(rs), doc, report.to_html(rs, doc, "Report <1>", "About")]))
+        cases.append({"kind": "report", "conformance": r["conformance"], "causes": r["causes"], "manual": man, "issues": iss, "excepted": [x["cause"] for x in ex],
+                      "exceptions": ex, "prepared": "2026-12-04"})
+    assert js(cases) == want
+
+
+def test_people_and_rules_come_from_one_place():
+    t = sitebuild.tables()
+    assert t["people"] == R.PEOPLE and len(t["wcag"]) == 55

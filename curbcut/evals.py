@@ -1,7 +1,7 @@
 """Evals against planted truth: every planted barrier found, nothing reported that wasn't planted,
 control pages clean of page-level findings, contrast maths against WCAG reference values, planted
 bad drafts caught, every fix proved, and the workflow guardrails."""
-from . import audit, dom, fixes as F, review as Rv, site as S
+from . import audit, dom, fixes as F, focus, gate, review as Rv, site as S
 
 CONTRAST_CASES = [("#767676", "#ffffff", 4.54), ("#777777", "#ffffff", 4.48), ("#000000", "#ffffff", 21.0),
                   ("#ffffff", "#ffd166", 1.44), ("#0b6e69", "#ffffff", 6.09)]
@@ -18,6 +18,24 @@ DRAFT_CASES = [
     ("link", "here", {"target_h1": "Timetable"}, False),
     ("link", "Read our latest news", {"target_h1": "Timetable"}, False),
 ]
+
+
+GATE_CASES = {231: "fail", 232: "fail", 233: "pass", 234: "fail", 235: "pass"}
+
+
+def gate_cases(res, fixes):
+    """Every open demo pull request gets the verdict a person gave it, and each offered change makes it pass."""
+    after = F.apply_all(res["web"], fixes)
+    _, roots = audit.run_site(after)
+    orders = {p: focus.record(roots[p], after["css"]) for p, _ in S.JOURNEY}
+    out = []
+    for p in S.PULLS:
+        r = gate.evaluate(res["web"], p["edits"], None, orders)
+        offers = [x["suggestion"] for x in r["items"] + r["focus"] if x["blocks"]]
+        clean = r["verdict"] == "pass" or (all(offers) and gate.evaluate(res["web"], p["edits"] + offers, None, orders)["verdict"] == "pass")
+        out.append({"number": p["number"], "title": p["title"], "expected": GATE_CASES[p["number"]], "got": r["verdict"],
+                    "ok": r["verdict"] == GATE_CASES[p["number"]] and clean})
+    return out
 
 
 def _raises(fn, exc=Exception):
@@ -72,9 +90,9 @@ def run():
     after = audit.run(F.apply_all(res["web"], fixes))
     proofs = [{"fix": f["id"], "resolves": len(f["resolves"]), "introduces": len(f["introduces"]),
                "ok": f["ticket"] or (f["resolves"] and not f["introduces"])} for f in fixes]
-    guards = guardrails()
+    guards, gates = guardrails(), gate_cases(res, fixes)
     ok = (not missed and not extra and not control_own and all(c["ok"] for c in contrast) and all(d["ok"] for d in drafts)
-          and all(p["ok"] for p in proofs) and all(guards.values()))
+          and all(p["ok"] for p in proofs) and all(guards.values()) and all(x["ok"] for x in gates))
     return {"planted": len(S.PLANTED), "found": len(S.PLANTED & got), "missed": missed, "extra": extra,
             "control_pages": S.CONTROL, "control_own": control_own, "contrast": contrast, "drafts": drafts, "proofs": proofs,
-            "after_open": sorted({f["rule"] for f in after["findings"]}), "guardrails": guards, "ok": ok}
+            "after_open": sorted({f["rule"] for f in after["findings"]}), "guardrails": guards, "gate": gates, "ok": ok}

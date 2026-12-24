@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, evals, fixes as F, report, review as Rv, rules as R, site as S
+from . import audit, evals, exceptions as X, fixes as F, report, review as Rv, rules as R, site as S
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -68,6 +68,13 @@ def tidy(x):
     if isinstance(x, (list, tuple, set)):
         return [tidy(v) for v in (sorted(x) if isinstance(x, set) else x)]
     return x
+
+
+def tables():
+    """Everything the browser engine needs that isn't code, written from the Python modules."""
+    return {"rules": {k: list(v) for k, v in R.RULES.items()}, "people": R.PEOPLE, "journey": [list(j) for j in S.JOURNEY], "criteria": R.CRITERIA,
+            "wcag": [list(w) for w in report.WCAG], "new22": sorted(report.NEW_IN_22), "grounds": {k: list(v) for k, v in X.GROUNDS.items()},
+            "videos": S.VIDEOS, "order": list(S.PAGES), "domain": S.DOMAIN, "brand": S.BRAND}
 
 
 def renderable(html):

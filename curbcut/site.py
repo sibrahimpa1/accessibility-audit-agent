@@ -141,7 +141,7 @@ IMAGES = {
     "/img/wave-divider.svg": {"kind": "decorative", "facts": "a decorative wave line"},
 }
 
-VIDEOS = {"/media/crossing.mp4": {"length": "2:10", "speech": True}}
+VIDEOS = {"/media/crossing.mp4": {"length": "2:10", "speech": True, "published": "2026-10-12"}}
 
 TEMPLATE = ["/", "/timetable", "/book", "/book/passengers", "/checkout", "/account/login", "/routes/islay", "/help", "/about",
             "/news/new-vessel"]
@@ -157,6 +157,25 @@ PLANTED = set(_every) | {
 }
 CONTROL = ["/account/login", "/routes/islay", "/about"]
 JOURNEY = [("/", "Find a crossing"), ("/book", "Choose route and date"), ("/book/passengers", "Passengers"), ("/checkout", "Pay")]
+
+
+PAY = '<button type="submit" class="btn">Pay £58.00</button>'
+GO = '<button type="submit" class="btn">Continue</button>'
+PULLS = [  # open pull requests on the site's own repository, for the gate
+    {"number": 231, "title": "Winter code box on the booking form", "author": "Leo Hart", "branch": "marketing/winter-code", "opened": "2026-12-03",
+     "edits": [{"file": "/book", "before": GO, "after": '<div class="promo-cta" onclick="applyWinterCode()">Apply winter code</div>\n' + GO}]},
+    {"number": 232, "title": "Quieter footer", "author": "Ines Moreau", "branch": "design/footer", "opened": "2026-12-03",
+     "edits": [{"file": "css", "before": ".footer{background:#f3f4f6;color:#6b7280;font-size:14px}",
+                "after": ".footer{background:#f3f4f6;color:#8b93a1;font-size:14px}\n.footer a{color:#7c8aa0}"}]},
+    {"number": 233, "title": "Swap button as a component", "author": "Tom Becker", "branch": "refactor/swap-button", "opened": "2026-12-02",
+     "edits": [{"file": "/book", "before": '<button type="button" class="icon-btn"><svg viewBox="0 0 24 24"></svg></button>',
+                "after": '<button type="button" class="icon-btn swap" data-part="swap"><svg viewBox="0 0 24 24"></svg></button>'}]},
+    {"number": 234, "title": "Focus the pay button first", "author": "Tom Becker", "branch": "checkout/fast-pay", "opened": "2026-12-04",
+     "edits": [{"file": "/checkout", "before": PAY, "after": PAY.replace('class="btn"', 'class="btn" tabindex="1"')}]},
+    {"number": 235, "title": "Winter opening hours on the help page", "author": "Leo Hart", "branch": "content/winter-hours", "opened": "2026-12-04",
+     "edits": [{"file": "/help", "before": "<p>Dogs travel free on the car deck or in the pet lounge.</p>",
+                "after": "<p>Dogs travel free on the car deck or in the pet lounge.</p>\n<h4>Winter opening hours</h4>\n<p>The harbour office is open 08:00 to 16:00 until March.</p>"}]},
+]
 
 
 def site():

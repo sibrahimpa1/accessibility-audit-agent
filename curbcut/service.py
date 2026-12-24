@@ -11,6 +11,8 @@ stays true, as background jobs with roles and a hash-chained audit log.
   request. An hour later a re-audit checks that every finding the fix was meant to clear is gone.
 - Every open root cause has a deadline by impact (critical 14 days, serious 30, moderate 60). A
   daily job flags what is overdue and escalates it to the client.
+- A pull request is audited before it is merged (curbcut/gate.py): what it makes worse blocks it, what
+  was there already doesn't. Exceptions, focus orders and the policy feed the same verdict.
 - The signed accessibility statement is tied to the conformance it describes. If an audit finds the
   site has got worse, or better, the statement is marked for review and has to be signed again.
 """
@@ -19,12 +21,13 @@ from __future__ import annotations
 import calendar
 import copy
 import hashlib
+import json
 import logging
 import re
 import time
 from contextlib import contextmanager
 
-from . import audit as A, fixes as F, report as Rp, rules as R, site as S
+from . import (audit as A, exceptions as X, fixes as F, focus, gate as G, plan as P, report as Rp, rules as R, site as S)
 from .platform.adapters import Mock
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
@@ -41,12 +44,15 @@ PERMISSIONS = {
     "audit.run": ["Accessibility lead", "Front-end lead", "Admin"], "fix.approve": ["Accessibility lead", "Brand owner"],
     "fix.reject": ["Accessibility lead", "Brand owner", "Front-end lead"], "fix.ship": ["Front-end lead"], "ticket.assign": ["Accessibility lead"], "statement.ready": ["Accessibility lead"],
     "statement.sign": ["Client"], "errors.manage": ["Admin"], "settings.edit": ["Admin"],
+    "focus.edit": ["Accessibility lead"], "manual.record": ["Accessibility lead"], "exception.propose": ["Accessibility lead"],
+    "exception.decide": ["Client"], "gate.open": ["Front-end lead", "Accessibility lead", "Brand owner"], "gate.merge": ["Front-end lead"],
+    "gate.policy": ["Accessibility lead"],
     "ops.read": ["Accessibility lead", "Front-end lead", "Admin"], "logs.read": ["Admin"], "jobs.run": ["Front-end lead", "Admin"],
     "read": ["Accessibility lead", "Brand owner", "Front-end lead", "Client", "Admin"],
 }
 DEFAULT_SETTINGS = {"audit_weekday": "Mon", "audit_hour": 6, "verify_after_min": 60, "alert_channel": "#accessibility",
-                    "deadline_days": {"critical": 14, "serious": 30, "moderate": 60, "minor": 90}}
-ENV = {"CMS webhook": ["CMS_WEBHOOK_SECRET"], "Site fetcher": ["SITE_ORIGIN"], "GitHub": ["GITHUB_TOKEN", "SITE_REPO"],
+                    "deadline_days": {"critical": 14, "serious": 30, "moderate": 60, "minor": 90}, "gate_policy": dict(G.POLICY)}
+ENV = {"CMS webhook": ["CMS_WEBHOOK_SECRET"], "Site fetcher": ["SITE_ORIGIN"], "GitHub": ["GITHUB_TOKEN", "SITE_REPO"], "GitHub checks": ["GITHUB_TOKEN", "SITE_REPO"],
        "Jira": ["JIRA_URL", "JIRA_TOKEN"], "Slack": ["SLACK_WEBHOOK_URL"], "Email": ["SMTP_URL"], "Claude": ["ANTHROPIC_API_KEY"]}
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MAX_PAGE = 1_000_000  # characters of HTML in one published page
@@ -73,9 +79,14 @@ def check_setting(k, v):
     whole = lambda x, lo, hi: isinstance(x, int) and not isinstance(x, bool) and lo <= x <= hi  # noqa: E731
     ok = {"audit_weekday": lambda: v in WEEKDAYS, "audit_hour": lambda: whole(v, 0, 23), "verify_after_min": lambda: whole(v, 1, 1440),
           "alert_channel": lambda: isinstance(v, str) and re.fullmatch(r"#[a-z0-9_-]{1,79}", v) is not None,
-          "deadline_days": lambda: isinstance(v, dict) and set(v) == set(DEFAULT_SETTINGS["deadline_days"]) and all(whole(d, 1, 365) for d in v.values())}
+          "deadline_days": lambda: isinstance(v, dict) and set(v) == set(DEFAULT_SETTINGS["deadline_days"]) and all(whole(d, 1, 365) for d in v.values()),
+          "gate_policy": lambda: bool(G.check_policy(v))}
     if not ok[k]():
         raise ValueError(f"{k} can't be set to that value")
+
+
+def bare(r):
+    return {k: v for k, v in r.items() if not k.startswith("_")}
 
 
 def fp(f):
@@ -116,8 +127,11 @@ class Service:
         self.board = Board(self.web, self.fixes)
         self.adapters = adapters or {k: Mock(k) for k in ENV}
         self.board.gh = GitHubOut(self.adapters["GitHub"], self.board.gh)
+        self.jobs.handler("gate.report")(lambda p, j: self.adapters["GitHub checks"].call("status", **p))
         self.changes = []
         self._load()
+        if self.s.count("focus") == 0:
+            self._first_contracts()
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
@@ -149,6 +163,7 @@ class Service:
 
     def _save_site(self):
         self.s.put("site", "current", {"pages": self.web["pages"], "css": self.web["css"]})
+        self._recheck()
 
     @contextmanager
     def change(self):
@@ -249,6 +264,7 @@ class Service:
         worse = [{"path": path, "step": STEP[path], "who": who, "from": prev_journey[path][who], "to": st}
                  for path, row in journey.items() for who, st in row.items() if RANK[st] > RANK[prev_journey[path][who]]]
         failing = sorted(c["sc"] for c in res["conformance"] if c["status"] != "Supports")
+        self._close_exceptions(res, now)
         rid = f"R-{self.s.count('run') + 1:02d}"
         rec = {"id": rid, "at": fmt(now), "ts": now, "reason": p["reason"], "by": p.get("by"), "pages": p.get("pages"),
                "score": res["score"], "causes": len(res["causes"]), "fingerprints": sorted(found), "journey": journey,
@@ -262,7 +278,7 @@ class Service:
                 status = "regressed" if left else "holding"
                 if status != sh["_status"] or sh.get("verified_by") is None:
                     sh.update(verified_by=rid, verified_at=fmt(now), left=left)
-                    self.s.put("shipped", sh["id"], {k: v for k, v in sh.items() if not k.startswith("_")}, status=status)
+                    self.s.put("shipped", sh["id"], bare(sh), status=status)
                     if status == "regressed":
                         self.notify(f"{sh['id']} no longer holds after {rid}", f"regressed:{sh['id']}:{rid}")
         # alerts: a step got worse for someone
@@ -275,7 +291,7 @@ class Service:
         for a in self.s.list("alert", status="open"):
             if a["run"] != rid and all(RANK[journey[w["path"]][w["who"]]] <= RANK[w["from"]] for w in a["worse"]):
                 a.update(resolved_at=fmt(now), resolved_by=rid)
-                self.s.put("alert", a["id"], {k: v for k, v in a.items() if not k.startswith("_")}, status="resolved")
+                self.s.put("alert", a["id"], bare(a), status="resolved")
                 self.audit.record("system", "alert.resolved", a["id"], {"run": rid})
         # deadlines for every open root cause
         dl = self.s.setting("deadline_days")
@@ -285,20 +301,22 @@ class Service:
             open_ids.add(cid)
             if self.s.get("deadline", cid) is None:
                 self.s.put("deadline", cid, {"id": cid, "title": c["title"], "impact": c["impact"], "sc": c["sc"], "pages": c["pages"],
-                                             "opened": fmt(now), "due_ts": now + dl[c["impact"]] * 86400, "due": day(now + dl[c["impact"]] * 86400)}, status="open")
+                                             "opened": fmt(now), "opened_ts": now, "due_ts": now + dl[c["impact"]] * 86400, "due": day(now + dl[c["impact"]] * 86400)}, status="open")
         for d in self.s.list("deadline"):
             if d["_status"] in ("open", "overdue") and d["id"] not in open_ids:
                 d.update(closed=fmt(now), closed_by=rid, on_time=now <= d["due_ts"])
-                self.s.put("deadline", d["id"], {k: v for k, v in d.items() if not k.startswith("_")}, status="closed")
+                self.s.put("deadline", d["id"], bare(d), status="closed")
         # the statement follows the conformance it describes
         st = self.s.get("statement", "current")
-        if st and st["_status"] == "signed" and st["failing"] != failing:
-            st.update(review_reason=f"{rid} found {len(failing)} criteria not met; the signed statement lists {len(st['failing'])}")
-            self.s.put("statement", "current", {k: v for k, v in st.items() if not k.startswith("_")}, status="needs review")
+        basis = self._basis(failing)
+        if st and st["_status"] == "signed" and st["basis"] != basis:
+            st.update(review_reason=f"{rid} found {len(failing)} criteria not met; the signed statement lists {len(st['failing'])}"
+                      if st["failing"] != failing else "an exception or a manual test result changed")
+            self.s.put("statement", "current", bare(st), status="needs review")
             self.notify("The accessibility statement no longer matches the site and needs review.", f"statement:review:{rid}")
-        elif st and st["_status"] == "needs review" and st["failing"] == failing:
+        elif st and st["_status"] == "needs review" and st["basis"] == basis:
             st.update(review_reason=None, back_in_line=f"{rid}, {fmt(now)}")
-            self.s.put("statement", "current", {k: v for k, v in st.items() if not k.startswith("_")}, status="signed")
+            self.s.put("statement", "current", bare(st), status="signed")
             self.audit.record("system", "statement.back_in_line", f"statement:v{st['version']}", {"run": rid})
         log.info("audit done", extra={"ctx": {"run": rid, "score": res["score"], "new": len(new), "gone": len(gone), "worse": len(worse)}})
         return {"run": rid, "score": res["score"], "new": len(new), "gone": len(gone), "worse": len(worse)}
@@ -400,10 +418,16 @@ class Service:
     def _deadlines(self, p):
         now = self.s.clock()
         late = []
+        for e in self.s.list("exception", status="accepted"):
+            if X.state(e, iso(now)) == "ended":
+                self._put_exception(dict(e, ended_at=fmt(now)), "ended")
+                self.audit.record("system", "exception.ended", e["id"], {"until": e["until"]})
+                self.notify(f"{e['id']} ended: {e['title']} is an open barrier again", f"exception:ended:{e['id']}")
+                self._review_statement("an exception ended")
         for d in self.s.list("deadline", status="open"):
             if now > d["due_ts"]:
                 d.update(overdue_since=fmt(now))
-                self.s.put("deadline", d["id"], {k: v for k, v in d.items() if not k.startswith("_")}, status="overdue")
+                self.s.put("deadline", d["id"], bare(d), status="overdue")
                 late.append(d)
         for d in late:
             fx = next((f for f in self.fixes if f["rule"] == d["id"].split("|")[0] and f["ticket"]), None)
@@ -417,7 +441,29 @@ class Service:
     def current(self):
         last = self.s.last("run")
         res = A.run(F.copy(self.web))
-        return res, last, Rp.statement(res["conformance"], res["causes"], ())
+        return res, last, Rp.flat(self.statement_doc(res))
+
+    def _basis(self, failing):
+        """What a statement rests on. When any of it changes, the signature no longer covers the site."""
+        return {"failing": failing, "exceptions": sorted(e["id"] for e in X.in_force(self.s.list("exception", status="accepted"), iso(self.s.clock()))),
+                "manual": {m["sc"]: m["result"] for m in sorted(self.s.list("manual"), key=lambda m: m["sc"])}}
+
+    def _review_statement(self, why):
+        st = self.s.get("statement", "current")
+        if st and st["_status"] == "signed":
+            st.update(review_reason=why)
+            self.s.put("statement", "current", bare(st), status="needs review")
+
+    def rows(self, res=None):
+        res = res or A.run(F.copy(self.web))
+        on = X.in_force(self.s.list("exception", status="accepted"), iso(self.s.clock()))
+        _, roots = A.run_site(self.web)
+        issues = {p: focus.compare(e, roots[p], self.web["css"]) for p, e in self.contracts().items() if p in roots}
+        return Rp.rows(res["conformance"], res["causes"], {m["sc"]: m for m in self.s.list("manual")}, issues, {e["cause"] for e in on})
+
+    def statement_doc(self, res):
+        now = iso(self.s.clock())
+        return Rp.statement_doc(self.rows(res), res["causes"], X.in_force(self.s.list("exception", status="accepted"), now), now)
 
     def statement_ready(self, user):
         self._require(user, "statement.ready")
@@ -428,7 +474,7 @@ class Service:
         failing = sorted(c["sc"] for c in res["conformance"] if c["status"] != "Supports")
         old = self.s.get("statement", "current")
         version = (old["version"] + 1) if old else 1
-        self.s.put("statement", "current", {"id": "current", "version": version, "text": text, "failing": failing, "ready_by": user,
+        self.s.put("statement", "current", {"id": "current", "version": version, "text": text, "failing": failing, "basis": self._basis(failing), "ready_by": user,
                                             "ready_at": fmt(self.s.clock()), "run": last and last["id"]}, status="ready")
         self.audit.record(user, "statement.ready", f"statement:v{version}", {"failing": len(failing)}, self._who(user))
         return version
@@ -443,13 +489,237 @@ class Service:
             raise ValueError("the accessibility lead hasn't marked the statement ready")
         if version is not None and version != st["version"]:
             raise ValueError(f"version {st['version']} is the one to sign; read it first")
-        if sorted(c["sc"] for c in self.current()[0]["conformance"] if c["status"] != "Supports") != st["failing"]:
+        if self._basis(sorted(c["sc"] for c in self.current()[0]["conformance"] if c["status"] != "Supports")) != st["basis"]:
             raise ValueError("the site changed since this statement was prepared; it has to be marked ready again")
         st.update(signed_by=user, signed_at=fmt(self.s.clock()))
-        self.s.put("statement", "current", {k: v for k, v in st.items() if not k.startswith("_")}, status="signed")
+        self.s.put("statement", "current", bare(st), status="signed")
         self.s.put("statement_history", f"v{st['version']}", {"version": st["version"], "signed_at": st["signed_at"], "failing": st["failing"],
                                                               "text": st["text"]})
         self.audit.record(user, "statement.signed", f"statement:v{st['version']}", {"failing": len(st["failing"])}, self._who(user))
+
+    # ---------------------------------------------------------------- focus order contracts
+    def _first_contracts(self):
+        """The booking steps start with the order the site has once every proposed fix is in."""
+        after = F.apply_all(self.baseline, self.fixes)
+        _, roots = A.run_site(after)
+        for path, _ in S.JOURNEY:
+            if path in roots:
+                self.s.put("focus", path, {"path": path, "expected": focus.record(roots[path], after["css"]), "by": None})
+
+    def contracts(self):
+        return {c["path"]: c["expected"] for c in self.s.list("focus")}
+
+    def focus_view(self, path):
+        if path not in self.web["pages"]:
+            raise KeyError(path)
+        _, roots = A.run_site(self.web)
+        rec = self.s.get("focus", path)
+        on, off = focus.stops(roots[path], self.web["css"])
+        return {"path": path, "stops": on, "mouse_only": off, "expected": rec["expected"] if rec else None, "version": rec["_version"] if rec else 0,
+                "differences": focus.compare(rec["expected"], roots[path], self.web["css"]) if rec else []}
+
+    def set_focus(self, user, path, expected, version=None):
+        """version is the one the editor started from; someone else's newer order is never overwritten."""
+        self._require(user, "focus.edit")
+        if path not in self.web["pages"]:
+            raise KeyError(path)
+        expected = focus.check_contract(expected)
+        with self.s.tx():
+            self.s.put("focus", path, {"path": path, "expected": expected, "by": user}, expect_version=version)
+            self.audit.record(user, "focus.expected", path, {"stops": len(expected)}, self._who(user))
+            self._recheck()
+        return self.focus_view(path)
+
+    # ---------------------------------------------------------------- the pull request gate
+    def _verdict(self, rec):
+        on = X.in_force(self.s.list("exception", status="accepted"), iso(self.s.clock()))
+        return G.evaluate(self.web, rec["edits"], self.s.setting("gate_policy"), self.contracts(), [e["cause"].split("|", 1) for e in on])
+
+    def _report_gate(self, number, r):
+        digest = hashlib.sha256(json.dumps([self.s.get("gate", str(number))["edits"], r], sort_keys=True).encode()).hexdigest()[:16]
+        self.jobs.enqueue("gate.report", {"number": number, "state": "success" if r["verdict"] == "pass" else "failure", "body": G.markdown(r)},
+                          key=f"gate:{number}:{digest}")
+
+    def _recheck(self):
+        """main, an exception, a contract or the policy changed: every open pull request is judged again."""
+        for rec in self.s.list("gate", status="open"):
+            r = self._verdict(rec)
+            if r["verdict"] != rec["verdict"]:
+                self.s.put("gate", str(rec["number"]), dict(bare(rec), verdict=r["verdict"]), status="open")
+                self._report_gate(rec["number"], r)
+
+    def open_pull(self, user, data):
+        """A pull request was opened, or pushed to again."""
+        self._require(user, "gate.open")
+        edits = data.get("edits")
+        ok = (isinstance(data.get("number"), int) and not isinstance(data["number"], bool) and data["number"] > 0
+              and isinstance(data.get("title"), str) and 0 < len(data["title"].strip()) <= 200 and isinstance(edits, list) and 0 < len(edits) <= 50
+              and all(isinstance(e, dict) and all(isinstance(e.get(k), str) and len(e[k]) <= MAX_PAGE for k in ("file", "before", "after"))
+                      and (e["file"] == "css" or e["file"] in self.web["pages"]) for e in edits))
+        if not ok:
+            raise ValueError("a pull request needs a number, a title and edits to known files (file, before, after)")
+        n = str(data["number"])
+        with self.s.tx():
+            old = self.s.get("gate", n)
+            if old and old["_status"] == "merged":
+                raise ValueError(f"#{n} is already merged")
+            rec = {"number": data["number"], "title": data["title"].strip(), "author": USERS[user]["name"], "opened": old["opened"] if old else fmt(self.s.clock()),
+                   "edits": [{k: e[k] for k in ("file", "before", "after")} for e in edits]}
+            r = self._verdict(rec)
+            self.s.put("gate", n, dict(rec, verdict=r["verdict"]), status="open")
+            self.audit.record(user, "gate." + r["verdict"], f"pull:{n}", {"blocking": r["blocking"]}, self._who(user))
+            self._report_gate(data["number"], r)
+            return dict(rec, result=r)
+
+    def pull(self, number):
+        rec = self.s.get("gate", str(number))
+        if not rec:
+            raise KeyError(number)
+        return dict(bare(rec), status=rec["_status"], result=rec.get("result") if rec["_status"] == "merged" else self._verdict(rec))
+
+    def merge_pull(self, user, number):
+        """Judged again at the moment of merging, against main as it is now."""
+        self._require(user, "gate.merge")
+        rec = self.s.get("gate", str(number))
+        if not rec:
+            raise KeyError(number)
+        if rec["_status"] == "merged":
+            return {"number": rec["number"], "status": "already merged"}
+        r = self._verdict(rec)
+        if r["verdict"] != "pass":
+            self._refuse(user, "gate.merge", r["why"] or f"the gate found {r['blocking']} blocking change{'s' if r['blocking'] != 1 else ''}")
+        with self.change():
+            now = self.s.clock()
+            self.s.put("gate", str(number), dict(bare(rec), verdict="pass", merged_at=fmt(now), merged_by=user, result=r), status="merged")
+            self.web.update(G.head_of(self.web, rec["edits"]))
+            self._save_site()
+            pages = sorted({e["file"] for e in rec["edits"] if e["file"] != "css"}) or None
+            self.audit.record(user, "gate.merged", f"pull:{number}", {"score": r["score"][1]}, self._who(user))
+            self.run_audit(None, "merge", pages, f"pr{number}")
+        return {"number": rec["number"], "status": "merged"}
+
+    def set_policy(self, user, policy):
+        self._require(user, "gate.policy")
+        policy = G.check_policy(policy)
+        with self.s.tx():
+            old = self.s.setting("gate_policy")
+            self.s.set_setting("gate_policy", policy)
+            self.audit.record(user, "gate.policy", "setting:gate_policy", {"from": old, "to": policy}, self._who(user))
+            self._recheck()
+
+    # ---------------------------------------------------------------- exceptions
+    def _put_exception(self, e, status):
+        self.s.put("exception", e["id"], dict(bare(e), status=status), status=status)
+
+    def _cause(self, key, res=None):
+        res = res or A.run(F.copy(self.web))
+        cause = next((c for c in res["causes"] if X.key(c) == key), None)
+        if cause is None:
+            raise KeyError(key)
+        return cause, res
+
+    def propose_exception(self, user, data):
+        self._require(user, "exception.propose")
+        cause, res = self._cause(data.get("cause"))
+        fix = next((f for f in self.fixes if f["rule"] == cause["rule"] and cause["rule"] + "|" + cause["sig"] in
+                    {X.key(c) for c in self.base["causes"] if c["id"] in f["causes"] + f["resolves_causes"]}), None)
+        why = X.problems(data, cause, fix, res["findings"], iso(self.s.clock()))
+        if why:
+            self.audit.record(user, "exception.refused", X.key(cause), {"why": " ".join(why)}, self._who(user))
+            raise ValueError(" ".join(why))
+        with self.s.tx():
+            for e in self.s.list("exception"):
+                if e["cause"] == X.key(cause) and X.state(e, iso(self.s.clock())) in ("proposed", "active", "ending"):
+                    raise ValueError(f"{e['id']} already covers this barrier")
+            eid = f"E-{self.s.count('exception') + 1:02d}"
+            self._put_exception(dict(X.clean(data), id=eid, cause=X.key(cause), title=cause["title"], sc=cause["sc"], pages=cause["pages"],
+                                     proposed_by=user, proposed_at=fmt(self.s.clock())), "proposed")
+            self.audit.record(user, "exception.proposed", eid, {"ground": data["ground"], "until": data["until"]}, self._who(user))
+        return self.s.get("exception", eid)
+
+    def decide_exception(self, user, eid, accept, note=""):
+        self._require(user, "exception.decide")
+        with self.s.tx():
+            e = self.s.get("exception", eid)
+            if e is None:
+                raise KeyError(eid)
+            if e["_status"] != "proposed":
+                raise ValueError(f"{eid} is already {e['_status']}")
+            if accept and X.day_of(e["until"]).isoformat() <= iso(self.s.clock()):
+                raise ValueError("its end date has passed; propose it again")
+            if not accept and (not isinstance(note, str) or len(note.split()) < 3):
+                raise ValueError("say why in a few words")
+            self._put_exception(dict(e, decided_by=user, decided_at=fmt(self.s.clock()), note=note or ""), "accepted" if accept else "declined")
+            self.audit.record(user, "exception.accepted" if accept else "exception.declined", eid, {"until": e["until"]} if accept else {"why": note}, self._who(user))
+            if accept:
+                d = self.s.get("deadline", e["cause"])
+                if d and d["_status"] in ("open", "overdue"):
+                    end = calendar.timegm(time.strptime(e["until"], "%Y-%m-%d")) + 86400
+                    self.s.put("deadline", e["cause"], dict(bare(d), due_ts=end, due=day(end - 1), held_by=eid), status="open")
+                self._review_statement(f"{eid} was accepted")
+                self._recheck()
+        return self.s.get("exception", eid)
+
+    def withdraw_exception(self, user, eid):
+        self._require(user, "exception.propose")
+        with self.s.tx():
+            e = self.s.get("exception", eid)
+            if e is None:
+                raise KeyError(eid)
+            if e["_status"] not in ("proposed", "accepted"):
+                raise ValueError(f"{eid} is already {e['_status']}")
+            self._put_exception(e, "withdrawn")
+            self.audit.record(user, "exception.withdrawn", eid, {}, self._who(user))
+            if e["_status"] == "accepted":
+                self._release_deadline(e)
+                self._review_statement(f"{eid} was withdrawn")
+                self._recheck()
+
+    def _release_deadline(self, e):
+        """The barrier is owed a fix by its normal date again."""
+        d = self.s.get("deadline", e["cause"])
+        if d and d.get("held_by") == e["id"] and d["_status"] == "open":
+            due = d["opened_ts"] + self.s.setting("deadline_days")[d["impact"]] * 86400
+            self.s.put("deadline", e["cause"], dict({k: v for k, v in bare(d).items() if k != "held_by"}, due_ts=due, due=day(due)), status="open")
+
+    def _close_exceptions(self, res, now):
+        """A barrier that is gone needs no exception."""
+        there = {X.key(c) for c in res["causes"]}
+        for e in self.s.list("exception"):
+            if e["_status"] in ("proposed", "accepted") and e["cause"] not in there:
+                self._put_exception(dict(e, closed_at=fmt(now)), "closed")
+                self.audit.record("system", "exception.closed", e["id"], {"why": "the barrier is gone"})
+
+    # ---------------------------------------------------------------- manual tests and planning
+    def record_manual(self, user, sc, result, note=""):
+        self._require(user, "manual.record")
+        if sc not in {w[0] for w in Rp.WCAG}:
+            raise KeyError(sc)
+        if result not in Rp.MANUAL_RESULTS or not isinstance(note, str) or len(note) > 500:
+            raise ValueError("the result is one of " + ", ".join(Rp.MANUAL_RESULTS))
+        if result != "Supports" and len(note.split()) < 3:
+            raise ValueError("say what you found in a few words")
+        with self.s.tx():
+            self.s.put("manual", sc, {"sc": sc, "result": result, "note": note.strip(), "by": USERS[user]["name"], "at": fmt(self.s.clock())})
+            self.audit.record(user, "manual.recorded", sc, {"to": result}, self._who(user))
+            self._review_statement(f"WCAG {sc} was tested")
+
+    def plan(self, user, hours, must=()):
+        self._require(user, "read")
+        if not isinstance(hours, (int, float)) or isinstance(hours, bool) or not 0 <= hours <= 200 or hours * 2 != int(hours * 2):
+            raise ValueError("hours go from 0 to 200 in half hours")
+        if not isinstance(must, (list, tuple)) or not set(must) <= set(R.PEOPLE):
+            raise ValueError("unknown group; one of " + ", ".join(R.PEOPLE))
+        res = A.run(F.copy(self.web))
+        now = {fp(f): i for i, f in enumerate(res["findings"])}
+        fixes = []
+        for f in self.fixes:
+            if self.board.state[f["id"]]["shipped"]:
+                continue
+            clears = ([now[k] for k in ("|".join(r) for r in f["resolves"]) if k in now] if not f["ticket"] else
+                      [i for i, x in enumerate(res["findings"]) if x["rule"] == f["rule"]])
+            fixes.append({"id": f["id"], "hours": f["hours"], "clears": clears})
+        return P.plan(res["findings"], res["causes"], fixes, [p for p, _ in S.JOURNEY], hours, must)
 
     # ---------------------------------------------------------------- admin
     def error_action(self, user, job_id, what):
@@ -542,6 +812,28 @@ def demo_run():
             svc.cms_published("/book", "Tom Becker", clean_book.replace(
                 '<button type="submit"', '<button type="button" class="btn-ghost" onclick="applyWinterCode()">Apply winter code</button>\n<button type="submit"', 1))
             attempt(svc.update_setting, "tom", "verify_after_min", 30)
+        if d == 14:
+            until(at(14, 10))
+            captions = next(x["id"] for x in svc.s.list("deadline") if x["id"].startswith("video-caption"))
+            ask = {"cause": captions, "ground": "old-media", "until": "2027-06-30", "reason": "The crossing video is older marketing footage.",
+                   "instead": "The harbour office reads the commentary out by phone."}
+            attempt(svc.propose_exception, "priya", ask)  # published in October 2026: the ground doesn't apply
+            ask.update(ground="scheduled", until="2027-01-08", reason="Harbour Media needs three more weeks for the captions.")
+            e = svc.propose_exception("priya", ask)
+            until(at(14, 15))
+            svc.decide_exception("ruth", e["id"], False, "The booking page can't wait until January")
+        if d == 16:
+            until(at(16, 11))
+            home = '<a href="/book" class="btn">Book a crossing</a>'
+            box = '<div class="promo-cta" onclick="openWinterFares()">Winter fares</div>'
+            pr = {"number": 126, "title": "Winter fares on the home page", "edits": [{"file": "/", "before": home, "after": home + "\n" + box}]}
+            svc.open_pull("ines", pr)
+            attempt(svc.merge_pull, "tom", 126)
+            until(at(16, 11, 40))
+            pr["edits"][0]["after"] = home + '\n<button type="button" class="promo-cta" onclick="openWinterFares()">Winter fares</button>'
+            svc.open_pull("ines", pr)
+            until(at(16, 12))
+            svc.merge_pull("tom", 126)
         until(at(d, 8))
         svc.check_deadlines()
         if d == 21:

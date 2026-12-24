@@ -29,7 +29,7 @@ def causes(findings, n_pages):
     out = []
     for (rule, sig), fs in groups.items():
         sc, level, impact, title, why, people = R.RULES[rule]
-        pages = sorted({f["path"] for f in fs}, key=lambda p: list(S.PAGES).index(p) if p in S.PAGES else 99)
+        pages = sorted({f["path"] for f in fs}, key=lambda p: (list(S.PAGES).index(p) if p in S.PAGES else 99, p))
         scope = "sitewide" if len(pages) == n_pages else "template" if len(pages) > 1 else "page"
         out.append({"id": f"{rule}:{len(out)}", "rule": rule, "sc": sc, "level": level, "impact": impact, "title": title, "why": why,
                     "people": people, "sig": sig, "pages": pages, "count": len(fs), "scope": scope,

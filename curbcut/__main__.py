@@ -1,5 +1,7 @@
+import argparse
 import json
 import sys
+from datetime import date
 
 from . import audit, evals, fixes as F, review as Rv
 
@@ -34,6 +36,39 @@ def demo():
           f"{len(b.gh.prs)} pull requests, still open: {sorted({f['rule'] for f in after['findings']})}")
 
 
+def gate(args):
+    """The pull request gate on two built copies of a site. Exit code 0 passes, 1 blocks, 2 is a usage error."""
+    from . import focus, gate as G
+    ap = argparse.ArgumentParser(prog="curbcut gate", description="Compare two built copies of a site and block what makes it less accessible.")
+    ap.add_argument("base", help="folder with main as built")
+    ap.add_argument("head", help="folder with the pull request as built")
+    ap.add_argument("--config", help="JSON with policy, focus (expected orders by page) and exceptions (rule, sig, until)")
+    ap.add_argument("--block", choices=G.LEVELS, help="block from this impact up (default: serious)")
+    ap.add_argument("--json", action="store_true", help="the full result instead of a comment in Markdown")
+    a = ap.parse_args(args)
+    try:
+        cfg = json.loads(open(a.config, encoding="utf-8").read()) if a.config else {}
+        policy = G.check_policy(dict(G.POLICY, **cfg.get("policy", {}), **({"block_at": a.block} if a.block else {})))
+        orders = {p: focus.check_contract(e) for p, e in cfg.get("focus", {}).items()}
+        today = date.today().isoformat()
+        covered = [(e["rule"], e["sig"]) for e in cfg.get("exceptions", []) if date.fromisoformat(e["until"]).isoformat() >= today]
+        r = G.compare(G.load_dir(a.base), G.load_dir(a.head), policy, orders, covered)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        sys.stderr.write(f"curbcut gate: {e}\n")
+        sys.exit(2)
+    print(json.dumps(r, indent=1, ensure_ascii=False) if a.json else G.markdown(r))
+    sys.exit(0 if r["verdict"] == "pass" else 1)
+
+
+def record_focus(folder, path):
+    """The Tab order of one page as it is now, in the form the gate's config takes."""
+    from . import dom, focus, gate as G
+    web = G.load_dir(folder)
+    if path not in web["pages"]:
+        sys.exit("no such page; one of " + ", ".join(sorted(web["pages"])))
+    print(json.dumps({"focus": {path: focus.record(dom.parse(web["pages"][path]), web["css"])}}, indent=1, ensure_ascii=False))
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "demo"
     if cmd == "demo":
@@ -52,6 +87,10 @@ def main(argv):
         for f in findings:
             print(f"[{f['impact']:8}] WCAG {f['sc']:6} {f['rule']:16} {f['evidence']}")
         sys.exit(1 if any(f["impact"] in ("critical", "serious") for f in findings) else 0)
+    elif cmd == "gate":
+        gate(argv[2:])
+    elif cmd == "focus" and len(argv) == 4:
+        record_focus(argv[2], argv[3])
     elif cmd == "token" and len(argv) == 3:
         from .platform.auth import new_token
         from .service import USERS
@@ -60,7 +99,7 @@ def main(argv):
         token, entry = new_token(argv[2])
         print(f"token for {argv[2]} (shown once): {token}\nadd to CURBCUT_TOKENS:          {entry}")
     else:
-        print("usage: python -m curbcut [demo|eval|site|token user|check page.html [style.css ...]]")
+        print("usage: python -m curbcut [demo|eval|site|gate base head|focus folder /page|token user|check page.html [style.css ...]]")
         sys.exit(2)
 
 

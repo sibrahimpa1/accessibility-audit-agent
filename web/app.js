@@ -512,7 +512,7 @@
       L.push("What isn't accessible yet:");
       oc.forEach(c => L.push("- " + c.title + (c.rule === "color-contrast" ? " in " + c.sig.split(" ")[0] : "") + " (" + (c.scope === "sitewide" ? "every page" : c.pages.slice(0, 3).join(", ") + (c.pages.length > 3 ? " …" : "")) + "). WCAG " + c.sc + "."));
     }
-    return L.concat(D.statement.slice(-3));
+    return L.concat(D.statement.slice(-2));
   }
 
   // ---- evals ------------------------------------------------------------------------------------
