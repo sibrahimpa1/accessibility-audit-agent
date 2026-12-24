@@ -60,7 +60,7 @@
         attrs[a[1].toLowerCase()] = a[2] == null ? null : unescape(/^["']/.test(a[2]) ? a[2].slice(1, -1) : a[2]);
       }
       const node = mk(tag, attrs, m[0], cur);
-      node.idx = ++n;
+      node.idx = ++n; node.at = lt;
       cur.children.push(node);
       if (!VOID.has(tag) && !selfClose && depth < MAX_DEPTH) { cur = node; depth++; }
       if ((tag === "script" || tag === "style") && !selfClose) {
@@ -69,6 +69,17 @@
       }
     }
     return rootNode;
+  }
+
+  /* The page with each element's number on it, for the frame. Event handlers become inert data. */
+  function numbered(html) {
+    let out = "", at = 0;
+    walk(parse(html)).slice(1).forEach(n => {
+      const end = n.at + n.raw.length;
+      out += html.slice(at, n.at) + n.raw.replace(/^<([^\s/>]+)/, `<$1 data-n="${n.idx}"`).replace(/\son(\w+)\s*=/gi, " data-on$1=");
+      at = end;
+    });
+    return out + html.slice(at);
   }
 
   const UA_SIZE = { h1: 2, h2: 1.5, h3: 1.17, h5: 0.83, h6: 0.67, small: 0.8333 };
@@ -683,5 +694,5 @@
     return Object.assign({}, fx, { ops: [["css", old, old.split("color:" + sw.before).join("color:" + colour)]], swatch: Object.assign({}, sw, { after: colour }) });
   }
 
-  return { init, parse, walk, runSite, causes, score, screenReader, stops, record, orderDiff, journey, conformance, headOf, evaluate, match, plan, problems, state, inForce, blocksStep, causeKey, rows, standing, toCsv, toHtml, statementDoc, longDate, applyFix, recolour, validHex, contrast, key, ks, checkPage, parseCss };
+  return { init, numbered, parse, walk, runSite, causes, score, screenReader, stops, record, orderDiff, journey, conformance, headOf, evaluate, match, plan, problems, state, inForce, blocksStep, causeKey, rows, standing, toCsv, toHtml, statementDoc, longDate, applyFix, recolour, validHex, contrast, key, ks, checkPage, parseCss };
 });

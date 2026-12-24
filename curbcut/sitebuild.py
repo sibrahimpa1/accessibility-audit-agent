@@ -1,12 +1,16 @@
 """Builds site/index.html: one self-contained page (inline CSS and JS, no CDN) from the same audit the
 tests run. Each audited page is rendered inside the demo from its real source, with node numbers so
-findings point at the exact element; image placeholders are inline SVG."""
+findings point at the exact element; image placeholders are inline SVG. A content security policy
+lists the hash of each script, so nothing else can run."""
+import base64
+import hashlib
 import json
 import re
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, evals, exceptions as X, fixes as F, report, review as Rv, rules as R, site as S
+from . import audit, evals, exceptions as X, fixes as F, focus, gate, plan, report, review as Rv, rules as R, site as S
+from .service import DEFAULT_SETTINGS
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -77,51 +81,38 @@ def tables():
             "videos": S.VIDEOS, "order": list(S.PAGES), "domain": S.DOMAIN, "brand": S.BRAND}
 
 
-def renderable(html):
-    """Swap the stylesheet link for a placeholder the page fills in, and image paths for inline SVG."""
-    html = re.sub(r'<link rel="stylesheet" href="/site.css"[^>]*>', "<!--CSS-->", html)
-    return re.sub(r'src="(/img/[^"]+)"', lambda m: f'src="{IMG.get(m.group(1), "")}"', html)
+# Where the interactive demo starts, on the day of the audit: one exception waiting for the client and
+# the manual tests done so far.
+DEMO_EXCEPTION = {"ground": "scheduled", "until": "2026-12-31", "reason": "Harbour Media delivers the captions file in the last week of December.",
+                  "instead": "The harbour office emails a transcript on request."}
+DEMO_MANUAL = [("1.3.2", "Supports", ""), ("1.4.10", "Partially supports", "The timetable scrolls sideways at 320 px"), ("1.4.11", "Supports", ""),
+               ("2.1.2", "Supports", ""), ("2.4.11", "Supports", ""), ("3.3.1", "Does not support", "An expired card gives no message"),
+               ("3.3.8", "Supports", ""), ("2.5.1", "Not applicable", "No gestures on the site")]
 
 
 def payload():
     res = audit.run()
     web, findings = res["web"], res["findings"]
     fixes = F.propose(web, findings, res["causes"])
-    after_web = F.apply_all(web, fixes)
-    after = audit.run(after_web)
-    keys = [list(audit.key(f)) for f in findings]
-    cause_of = {}
-    for c in res["causes"]:
-        for i, f in enumerate(findings):
-            if f["rule"] == c["rule"] and f["sig"] == c["sig"]:
-                cause_of[i] = c["id"]
-    slim = [{"i": i, "rule": f["rule"], "path": f["path"], "node": f["node"], "impact": f["impact"], "evidence": f["evidence"],
-             "people": f["people"], "cause": cause_of[i], "sc": f["sc"], **({"fg": f["fg"], "bg": f["bg"], "ratio": f["ratio"], "need": f["need"]}
-                                                                            if f["rule"] == "color-contrast" else {})}
-            for i, f in enumerate(findings)]
-    fx_out = []
+    after = F.apply_all(web, fixes)
+    _, roots = audit.run_site(after)
+    captions = next(c for c in res["causes"] if c["rule"] == "video-caption")
+    problems = X.problems(DEMO_EXCEPTION, captions, None, findings, "2026-12-04")
+    assert not problems, problems
+    out = []
     for fx in fixes:
-        d = {k: v for k, v in fx.items() if k not in ("ops",)}
-        d["resolves"] = [keys.index(k) for k in fx["resolves"]]
-        d["pr"] = Rv.pull_request(fx)
-        fx_out.append(d)
-    pages = {}
-    for path in web["pages"]:
-        src = web["pages"][path]
-        pages[path] = {"lens": renderable(audit.lens_html(src)), "after": renderable(after_web["pages"][path]),
-                       "title": (re.search(r"<title>(.*?)</title>", src) or [None, ""])[1], "h1": F._h1(src),
-                       "sr": res["pages"][path]["sr"], "tab": res["pages"][path]["tab"],
-                       "sr_after": after["pages"][path]["sr"], "tab_after": after["pages"][path]["tab"]}
-    return {
-        "brand": S.BRAND, "domain": S.DOMAIN, "audited": "2026-12-04", "pages": pages, "order": list(web["pages"]),
-        "css": web["css"], "css_after": after_web["css"], "present": PRESENT, "findings": slim, "causes": res["causes"],
-        "fixes": fx_out, "rules": {k: {"sc": v[0], "level": v[1], "impact": v[2], "title": v[3], "why": v[4], "people": v[5]}
-                                   for k, v in R.RULES.items()},
-        "people": R.PEOPLE, "team": Rv.PEOPLE, "journey": res["journey"], "journey_after": after["journey"], "steps": S.JOURNEY,
-        "conformance": res["conformance"], "conformance_after": after["conformance"], "criteria": R.CRITERIA, "manual": R.MANUAL,
-        "score": res["score"], "score_after": after["score"], "statement": report.statement(res["conformance"], res["causes"]),
-        "tickets": report.tickets(res["causes"], fixes), "evals": evals.run(), "control": S.CONTROL, "svc": svc_payload(),
-    }
+        d = {k: v for k, v in fx.items() if k not in ("before", "after", "introduces", "resolves")}
+        d["ops"] = [list(o) for o in fx["ops"]]
+        d["clears"] = plan.clears(fx, findings, res["causes"])
+        d["files"] = [Rv.target_file(o) for o in fx["ops"]]
+        d["cause_keys"] = sorted({X.key(c) for c in res["causes"] if c["id"] in set(fx["causes"]) | set(fx["resolves_causes"])})
+        out.append(d)
+    return {"tables": tables(), "today": "2026-12-04", "web": web, "present": PRESENT, "img": IMG, "fixes": out, "team": Rv.PEOPLE, "pulls": S.PULLS,
+            "orders": {p: focus.record(roots[p], after["css"]) for p, _ in S.JOURNEY}, "policy": gate.POLICY,
+            "exceptions": [dict(DEMO_EXCEPTION, id="E-01", cause=X.key(captions), title=captions["title"], sc=captions["sc"], pages=captions["pages"],
+                                proposed_by="priya", status="proposed")],
+            "manual": {sc: {"result": r, "note": n, "by": "Priya Nair"} for sc, r, n in DEMO_MANUAL},
+            "deadline_days": DEFAULT_SETTINGS["deadline_days"], "evals": evals.run(), "svc": svc_payload()}
 
 
 def svc_payload():
@@ -147,7 +138,8 @@ def svc_payload():
     return {"users": SUSERS, "runs": [clean(r) for r in svc.s.list("run")], "alerts": [clean(a) for a in svc.s.list("alert")],
             "shipped": [clean(x) for x in sorted(svc.s.list("shipped"), key=lambda x: (x["ts"], x["id"]))], "deadlines": deadlines,
             "statements": [clean(x) for x in svc.s.list("statement_history")], "statement": clean(svc.s.get("statement", "current")),
-            "changes": svc.changes, "tickets": {f["id"]: svc.board.state[f["id"]]["assignee"] for f in svc.fixes if f["ticket"]},
+            "changes": svc.changes, "exceptions": [clean(x) for x in svc.s.list("exception")],
+            "pulls": [{k: v for k, v in clean(x).items() if k not in ("edits", "result")} for x in svc.s.list("gate")], "tickets": {f["id"]: svc.board.state[f["id"]]["assignee"] for f in svc.fixes if f["ticket"]},
             "counts": svc.jobs.counts(), "kinds": list(kinds.values()), "notable": notable, "roles": svc.roles.matrix(),
             "integrations": svc.integrations(), "verify": svc.audit.verify(),
             "audit": [{"at": fmt(e["at"]), "actor": e["actor"], "action": e["action"], "target": e.get("target"), "detail": e.get("detail"),
@@ -157,12 +149,19 @@ def svc_payload():
 
 
 def build(out=ROOT / "site" / "index.html"):
-    html = (WEB / "index.html").read_text()
-    data = json.dumps(tidy(payload()), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
-    for k, v in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.CURB = " + data + ";"),
-                 ("/*CONTRAST*/", (WEB / "contrast.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text())):
+    read = lambda f: (WEB / f).read_text(encoding="utf-8")  # noqa: E731
+    font = base64.b64encode((WEB / "fonts" / "atkinson-next.woff2").read_bytes()).decode()
+    frame = read("frame.js")
+    data = json.dumps(dict(tidy(payload()), frame=frame), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
+    scripts = {"/*DATA*/": "window.CURB = " + data + ";", "/*CONTRAST*/": read("contrast.js"), "/*CORE*/": read("core.js"), "/*BOARD*/": read("board.js"), "/*APP*/": read("app.js")}
+    # only these exact scripts may run, here and in the frames, which inherit the policy
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(x.encode()).digest()).decode() + "'" for x in [*scripts.values(), frame])
+    csp = f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
+    html = read("index.html")
+    for k, v in {"/*CSP*/": csp, "/*CSS*/": read("style.css").replace("/*FONT*/", font), **scripts}.items():
+        assert html.count(k) == 1 and "</script" not in v, k
         html = html.replace(k, v)
     assert not re.search(r"<script[^>]+src=|<link[^>]+href=\"http", html), "the demo page must be self-contained"
     Path(out).parent.mkdir(exist_ok=True)
-    Path(out).write_text(html)
-    return str(Path(out).relative_to(ROOT))
+    Path(out).write_text(html, encoding="utf-8")
+    return str(Path(out).relative_to(ROOT)) if ROOT in Path(out).parents else str(out)

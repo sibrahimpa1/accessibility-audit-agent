@@ -1,666 +1,380 @@
-/* Curbcut demo. Everything here reads window.CURB, which the Python audit wrote; the page only keeps
-   the review state (approvals, colours, shipped fixes, sign-off) in localStorage. */
+/* The demo's screens. Every number on them comes from web/board.js, which audits the site again after
+   each change; this file only draws and passes on what people do. */
 (function () {
   "use strict";
-  const D = window.CURB;
-  const $ = (s, el) => (el || document).querySelector(s);
-  const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
-  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const KEY = "curbcut-demo-1";
-  const ROLE_NAME = { a11y: "the accessibility lead", brand: "the brand owner", dev: "the front-end lead", client: "the client" };
-  const IMPACT_RANK = { critical: 3, serious: 2, moderate: 1, minor: 0 };
-  const IMPACT_W = { critical: 8, serious: 5, moderate: 2, minor: 1 };
-  const PRINCIPLE = { 1: "Perceivable", 2: "Operable", 3: "Understandable", 4: "Robust" };
-  const MODE_FOR = { "screen-reader": "sr", keyboard: "keyboard", "low-vision": "lowvision" };
-  const fixById = Object.fromEntries(D.fixes.map(f => [f.id, f]));
-  const causeById = Object.fromEntries(D.causes.map(c => [c.id, c]));
-  const fixOfCause = {};
-  D.fixes.forEach(f => f.causes.concat(f.resolves_causes || []).forEach(c => { if (!fixOfCause[c]) fixOfCause[c] = f.id; }));
+  const B = window.Board, D = B.D, T = B.T, KEY = "curbcut-demo-2", REPO = "https://github.com/sibrahimpa1/accessibility-audit-agent";
+  const $ = (s, el) => (el || document).querySelector(s), $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const PEOPLE = T.people, GROUPS = Object.keys(PEOPLE), IMPACT = { critical: "Blocks", serious: "Hard", moderate: "Friction", minor: "Friction" };
+  const WORD = { blocked: "Blocked", hard: "Hard", friction: "Friction", ok: "Clear" }, CLS = { critical: "blocked", serious: "hard", moderate: "friction", minor: "friction" };
+  const LENS = { barriers: "Barriers", sr: "Screen reader", keyboard: "Keyboard", lowvision: "Low vision" }, LENS_FOR = { "screen-reader": "sr", keyboard: "keyboard", "low-vision": "lowvision" };
+  const NAV = [["journey", "Journey"], ["pages", "Pages"], ["fixes", "Fixes"], ["gate", "Gate"], ["report", "Report"], ["history", "History"]];
+  const SETTINGS = { evals: "Evals", jobs: "Jobs", roles: "Roles", integrations: "Integrations", audit: "Audit log", logs: "Logs" };
+  const SEE = { mild: "Blurred", faded: "Faded", zoom: "Zoomed 200%" };
 
-  // ---- review state -----------------------------------------------------------------------------
-  function fresh() {
-    const fx = {};
-    D.fixes.forEach(f => { fx[f.id] = { approved: {}, rejected: null, shipped: false, pr: null, colour: null, assignee: null }; });
-    return { who: "priya", fx, statement: { ready: null, signed: null }, log: [] };
-  }
-  let S;
-  try { S = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch (e) { S = fresh(); }
-  if (!S.fx || Object.keys(S.fx).length !== D.fixes.length) S = fresh();
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* private mode */ } };
-  const me = () => D.team[S.who];
+  let stored = null; try { stored = localStorage.getItem(KEY); } catch (e) { /* storage is off */ }
+  let S = (stored && B.load(stored)) || B.fresh();
+  const undo = [], ui = { when: "now", fixes: "open", group: "", criteria: "all", see: "mild", exc: null, open: null, edit: null, errors: [], draft: {}, log: "" };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage is off */ } };
+  const role = () => B.role(S), plural = (n, w) => `${n} ${w}${n === 1 ? "" : /[xsh]$/.test(w) ? "es" : "s"}`, name = id => (D.team[id] || {}).name || id;
+  const day = iso => { const [y, m, d] = iso.split("-"); return `${+d} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]}${y === D.today.slice(0, 4) ? "" : " " + y}`; };
+  const title = p => p === "/" ? "Home" : p.slice(1).split("/").map(x => x[0].toUpperCase() + x.slice(1).replace(/-/g, " ")).join(" / ");
+  const WHO = { "screen-reader": "Screen reader users", keyboard: "Keyboard users", "low-vision": "People with low vision", motor: "People with limited dexterity", deaf: "Deaf and hard of hearing people", cognitive: "People with cognitive disabilities" };
+  const mid = s => /^(Deaf|Screen|Keyboard|People)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s;
 
-  function swatchAfter(f) { return (S.fx[f.id].colour) || (f.swatch && f.swatch.after); }
-  function prFiles(f) {
-    const pick = S.fx[f.id].colour;
-    return f.pr.files.map(x => pick && f.swatch ? Object.assign({}, x, { after: x.after.split(f.swatch.after).join(pick) }) : x);
-  }
-  function ready(f) {
-    const st = S.fx[f.id];
-    return !f.ticket && !st.rejected && f.approvals.every(r => st.approved[r]);
-  }
-  function status(f) {
-    const st = S.fx[f.id];
-    if (f.ticket) return st.assignee ? ["ticket", "Assigned"] : ["ticket", "Ticket"];
-    if (st.rejected) return ["rej", "Rejected"];
-    if (st.shipped) return ["shipped", "PR #" + st.pr];
-    if (ready(f)) return ["ready", "Ready to ship"];
-    return ["need", "Needs " + f.approvals.filter(r => !st.approved[r]).map(r => ({ a11y: "lead", brand: "brand" }[r])).join(" + ")];
-  }
-  function waitingOn(f, who) {
-    const role = D.team[who].role, st = S.fx[f.id];
-    if (st.rejected || st.shipped) return false;
-    if (f.ticket) return role === "a11y" && !st.assignee;
-    if (role === "dev") return ready(f);
-    return f.approvals.includes(role) && !st.approved[role];
-  }
-  const shipped = () => D.fixes.filter(f => S.fx[f.id].shipped);
-  function fixedFindings() { const s = new Set(); shipped().forEach(f => f.resolves.forEach(i => s.add(i))); return s; }
-  function openCauses() {
-    const done = new Set(); shipped().forEach(f => f.resolves_causes.forEach(c => done.add(c)));
-    return D.causes.filter(c => !done.has(c.id));
-  }
-  function score() {
-    const pen = openCauses().reduce((a, c) => a + c.weight, 0);
-    return Math.floor(100 * 50 / (50 + pen) + 0.5);
-  }
-  const openFindings = () => { const fx = fixedFindings(); return D.findings.filter(f => !fx.has(f.i)); };
-  function journeyNow() {
-    const fs = openFindings();
-    const level = { critical: "blocked", serious: "hard", moderate: "friction", minor: "friction" };
-    return D.steps.map(([path, label]) => {
-      const row = { path, label, people: {} };
-      Object.keys(D.people).forEach(p => {
-        const hits = fs.filter(f => f.path === path && f.people.includes(p));
-        const worst = hits.sort((a, b) => IMPACT_RANK[b.impact] - IMPACT_RANK[a.impact])[0];
-        row.people[p] = { status: worst ? level[worst.impact] : "ok", rules: Array.from(new Set(hits.map(h => h.rule))).sort() };
-      });
-      return row;
-    });
-  }
-  function conformanceNow() {
-    const fs = openFindings();
-    return D.conformance.map(c => {
-      const hits = fs.filter(f => f.sc === c.sc);
-      const st = !hits.length ? "Supports" : hits.some(f => f.impact === "critical" || f.impact === "serious") ? "Does not support" : "Partially supports";
-      return Object.assign({}, c, { status: st, pages: Array.from(new Set(hits.map(h => h.path))) });
-    });
-  }
-  function currentCss() {
-    let css = D.css;
-    shipped().forEach(f => prFiles(f).forEach(x => { if (x.path === "static/site.css") css = css.split(x.before).join(x.after); }));
-    return css;
-  }
-
-  function toast(msg) {
-    const t = $("#toast"); t.textContent = msg; t.classList.add("show");
-    clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 2600);
-  }
-  function act(fn) {
-    try { const msg = fn(); save(); render(); if (msg) toast(msg); } catch (e) { toast(e.message); }
-  }
-
-  // ---- the same rules as curbcut/review.py ------------------------------------------------------
-  const Board = {
-    approve(id) {
-      const f = fixById[id], p = me(), st = S.fx[id];
-      if (f.ticket) throw new Error("A ticket is assigned to a person, not approved.");
-      if (!f.approvals.includes(p.role)) throw new Error(p.title + " can't approve this; it needs " + f.approvals.map(r => ROLE_NAME[r]).join(" and ") + ".");
-      if (f.draft && f.draft.source === "claude" && f.draft.problems.length) throw new Error("The draft failed its checks.");
-      st.approved[p.role] = S.who; S.log.push([S.who, "approved", id]);
-      return ready(f) ? "Approved. Ready for Tom to ship." : "Approved. Still needs " + f.approvals.filter(r => !st.approved[r]).map(r => ROLE_NAME[r]).join(" and ") + ".";
-    },
-    colour(id, hex) {
-      const f = fixById[id];
-      if (me().role !== "brand") throw new Error("The brand owner picks the colour.");
-      const worst = Math.min.apply(null, f.swatch.bgs.map(b => contrast(hex, b)));
-      if (worst < f.swatch.need) throw new Error(hex + " gives " + worst.toFixed(2) + ":1. It needs " + f.swatch.need + ":1 on every background.");
-      S.fx[id].colour = hex.toLowerCase(); delete S.fx[id].approved.a11y; S.log.push([S.who, "picked " + hex, id]);
-      return "Colour set. A new colour is a new change, so it goes back to Priya.";
-    },
-    reject(id, reason) {
-      if (me().role === "client") throw new Error("The client comments; the team decides.");
-      if ((reason || "").trim().split(/\s+/).length < 3) throw new Error("Say why in a few words.");
-      S.fx[id].rejected = { by: S.who, reason: reason.trim() }; S.log.push([S.who, "rejected", id]);
-      return "Rejected. It stays in the report as an open barrier.";
-    },
-    reopen(id) { S.fx[id].rejected = null; return "Back in the queue."; },
-    assign(id, to) {
-      if (me().role !== "a11y") throw new Error("The accessibility lead assigns tickets.");
-      S.fx[id].assignee = to; S.log.push([S.who, "assigned to " + to, id]); return "Assigned to " + to + ".";
-    },
-    ship(id) {
-      const f = fixById[id], st = S.fx[id];
-      if (me().role !== "dev") throw new Error("Only the front-end lead ships.");
-      if (!ready(f)) throw new Error("Not approved yet: needs " + f.approvals.filter(r => !st.approved[r]).map(r => ROLE_NAME[r]).join(" and ") + ".");
-      if (st.shipped) return "Already shipped as PR #" + st.pr + ".";
-      st.shipped = true; st.pr = 100 + shipped().length; S.log.push([S.who, "shipped PR #" + st.pr, id]);
-      return "Opened PR #" + st.pr + " on saltmarsh/website. Score now " + score() + ".";
-    },
-    ready() {
-      if (me().role !== "a11y") throw new Error("The accessibility lead marks the statement ready.");
-      S.statement.ready = S.who; return "Statement marked ready for Ruth.";
-    },
-    sign() {
-      if (me().role !== "client") throw new Error("The client signs the statement for Saltmarsh Ferries.");
-      if (!S.statement.ready) throw new Error("Priya hasn't marked the statement ready.");
-      S.statement.signed = S.who; return "Signed. The statement can go on the site.";
-    },
-  };
-
-  // ---- the page frame ---------------------------------------------------------------------------
-  const FRAME_CSS = "#cc-layer{position:absolute;left:0;top:0;width:0;height:0;z-index:2147483000}" +
-    ".cc-m{position:absolute;border:3px solid;border-radius:6px;pointer-events:none;transition:box-shadow .2s}" +
-    ".cc-m.critical{border-color:#b3124a;background:rgba(179,18,74,.08)}.cc-m.serious{border-color:#b93b0b;background:rgba(185,59,11,.07)}" +
-    ".cc-m.moderate,.cc-m.minor{border-color:#c08a00;background:rgba(192,138,0,.08)}.cc-m.stop{border-color:#3b2fc9;background:rgba(59,47,201,.06)}" +
-    ".cc-m.bad{border-color:#b3124a;border-style:solid}.cc-m.skip{border-color:#b3124a;border-style:dashed;background:rgba(179,18,74,.06)}" +
-    ".cc-m.fixed{border-color:#2f6b3a;border-style:dotted;background:none}" +
-    ".cc-m.hot{box-shadow:0 0 0 6px rgba(59,47,201,.35)}" +
-    ".cc-b{position:absolute;pointer-events:auto;cursor:pointer;font:700 11px system-ui,sans-serif;color:#fff;background:#17171c;border-radius:999px;" +
-    "min-width:20px;height:20px;line-height:20px;text-align:center;padding:0 5px;transform:translate(-40%,-55%);border:2px solid #fff}" +
-    ".cc-b.critical,.cc-b.bad,.cc-b.skip{background:#b3124a}.cc-b.serious{background:#b93b0b}.cc-b.moderate,.cc-b.minor{background:#8a6300}.cc-b.stop{background:#3b2fc9}.cc-b.fixed{background:#2f6b3a}";
-  const FRAME_JS = "(" + function () {
-    var layer = document.createElement("div"); layer.id = "cc-layer"; document.body.appendChild(layer);
-    var marks = [];
-    function draw() {
-      layer.innerHTML = "";
-      marks.forEach(function (m) {
-        var el = document.querySelector('[data-n="' + m.n + '"]');
-        if (!el) return;
-        var r = el.getBoundingClientRect();
-        if (!r.width && !r.height) return;
-        var x = r.left + scrollX, y = r.top + scrollY;
-        var box = document.createElement("div"); box.className = "cc-m " + m.cls; box.dataset.n = m.n;
-        box.style.cssText = "left:" + (x - 3) + "px;top:" + (y - 3) + "px;width:" + (r.width + 6) + "px;height:" + (r.height + 6) + "px";
-        layer.appendChild(box);
-        if (m.label != null) {
-          var b = document.createElement("button"); b.className = "cc-b " + m.cls; b.textContent = m.label; b.tabIndex = -1;
-          b.style.cssText = "left:" + x + "px;top:" + y + "px";
-          b.onclick = function (e) { e.preventDefault(); parent.postMessage({ cc: "pick", n: m.n }, "*"); };
-          layer.appendChild(b);
-        }
-      });
-    }
-    addEventListener("message", function (e) {
-      var d = e.data || {};
-      if (d.cc === "marks") { marks = d.marks; draw(); }
-      if (d.cc === "hot") {
-        Array.prototype.forEach.call(layer.querySelectorAll(".cc-m"), function (m) { m.classList.toggle("hot", m.dataset.n == d.n); });
-        var el = document.querySelector('[data-n="' + d.n + '"]');
-        if (el && el.getBoundingClientRect().width) el.scrollIntoView({ block: "center", behavior: "smooth" });
-      }
-    });
-    document.addEventListener("click", function (e) {
-      var a = e.target.closest && e.target.closest("a,button,[onclick],form");
-      if (!a || a.className === "cc-b") return;
-      e.preventDefault();
-      if (a.tagName === "A") parent.postMessage({ cc: "nav", href: a.getAttribute("href") }, "*");
-    }, true);
-    document.addEventListener("submit", function (e) { e.preventDefault(); }, true);
-    addEventListener("resize", draw);
-    parent.postMessage({ cc: "ready" }, "*");
-  } + ")();";
-
-  function frameDoc(path, mode, opts) {
-    const pg = D.pages[path];
-    const after = mode === "after";
-    let html = after ? pg.after : pg.lens;
-    const css = after ? D.css_after : currentCss();
-    let extra = "";
-    if (mode === "lowvision") extra = "body>*:not(#cc-layer){filter:blur(1.3px) contrast(.82)}";
-    const head = "<style>" + D.present + css + "</style><style>" + FRAME_CSS + extra + "</style>";
-    html = html.indexOf("<!--CSS-->") >= 0 ? html.replace("<!--CSS-->", head) : html.replace(/<body/, head + "<body");
-    if (!(opts && opts.still)) html = html.replace(/<\/body>/, "<script>" + FRAME_JS + "<\/script></body>");
-    return html;
-  }
-  let frameMarks = [], frameWin = null;
-  window.addEventListener("message", e => {
-    const d = e.data || {};
-    if (!frameWin || e.source !== frameWin) return;
-    if (d.cc === "ready") frameWin.postMessage({ cc: "marks", marks: frameMarks }, "*");
-    if (d.cc === "pick") pickNode(d.n);
-    if (d.cc === "nav") {
-      const href = (d.href || "").split("#")[0];
-      if (D.pages[href]) location.hash = lensHash(href, route().mode);
-      else toast(href ? href + " isn't part of this audit." : "That control goes nowhere in the demo.");
-    }
-  });
-  const hot = n => { if (frameWin) frameWin.postMessage({ cc: "hot", n }, "*"); };
-  function pickNode(n) {
-    const el = $('[data-node="' + n + '"]');
-    $$(".fitem.on,.sr li.on").forEach(x => x.classList.remove("on"));
-    if (el) { el.classList.add("on"); el.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
-    hot(n);
-  }
-
-  // ---- routing ----------------------------------------------------------------------------------
-  function lensHash(path, mode) { return "#lens/" + (mode || "barriers") + path; }
+  // ---- routes: old links keep working ---------------------------------------------------------------
   function route() {
-    const h = location.hash.replace(/^#/, "") || "journey";
-    const parts = h.split("/");
-    const v = parts[0];
-    if (v === "lens") {
-      const mode = ["barriers", "sr", "keyboard", "lowvision", "after"].includes(parts[1]) ? parts[1] : "barriers";
-      let path = "/" + parts.slice(2).join("/");
-      if (!D.pages[path]) path = "/";
-      return { v, mode, path };
+    let h = location.hash.replace(/^#/, ""); try { h = decodeURIComponent(h); } catch (e) { h = ""; }
+    const parts = h.split("/"), [v, a] = parts;
+    const lens = v === "lens" || v === "pages";
+    if (lens) {
+      const mode = a === "after" || LENS[a] ? a : "barriers", path = "/" + parts.slice(2).join("/");
+      return { v: "pages", mode: mode === "after" ? "barriers" : mode, after: mode === "after", path: D.web.pages[path] ? path : "/" };
     }
-    if (v === "queue") return { v, id: parts[1] && fixById[parts[1]] ? parts[1] : null };
-    return { v: ["journey", "barriers", "report", "evals", "monitor", "admin"].includes(v) ? v : "journey" };
+    if (v === "fixes" || v === "queue" || v === "barriers") return { v: "fixes", id: B.fixById[a] ? a : null };
+    if (v === "gate") return { v, id: B.pullBy[a] ? +a : D.pulls[0].number, picked: !!B.pullBy[a] };
+    if (v === "report") return { v, tab: ["conformance", "exceptions", "statement"].includes(a) ? a : "conformance" };
+    if (v === "history" || v === "monitor") return { v: "history" };
+    if (v === "evals") return { v: "settings", tab: "evals" };
+    if (v === "settings" || v === "admin") return { v: "settings", tab: SETTINGS[a] ? a : v === "admin" ? "jobs" : "evals" };
+    return { v: "journey" };
+  }
+  const lensHash = (mode, path) => `#lens/${mode}${path}`;
+
+  // ---- doing things -------------------------------------------------------------------------------
+  function toast(msg, canUndo) {
+    const t = $("#toast"); t.innerHTML = msg ? `<span>${esc(msg)}</span>${canUndo ? '<button data-act="undo">Undo</button>' : ""}` : "";
+    t.classList.toggle("show", !!msg); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), canUndo ? 9000 : 6000);
+  }
+  function run(what, ...args) {
+    try { const [next, msg] = B.act(S, what, ...args); undo.push(JSON.stringify(S)); if (undo.length > 30) undo.shift(); S = next; save(); draw(); if (msg) toast(msg, true); return true; }
+    catch (e) { ui.errors = e.list || []; if (e.list) draw(); toast(e.message); return false; }
+  }
+  function download(file, type, text) { const a = document.createElement("a"), url = URL.createObjectURL(new Blob([text], { type })); a.href = url; a.download = file; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000); }
+
+  // ---- small parts --------------------------------------------------------------------------------
+  const MARK = { blocked: '<rect x="2" y="2" width="20" height="20"/><path d="M6 12h12" stroke="#fff" stroke-width="4"/>', hard: '<path d="M12 1.5 23 21.5H1z"/><path d="M12 9v5M12 16.5v2" stroke="#fff" stroke-width="2.4"/>',
+    friction: '<path d="M12 2 22 12 12 22 2 12z"/>', ok: '<circle cx="12" cy="12" r="7" fill="#fff" stroke="currentColor" stroke-width="4"/>' };
+  const mark = s => `<svg class="mark ${s}" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">${MARK[s]}</svg>`;
+  const impact = i => `<span class="imp">${mark(CLS[i])}${IMPACT[i]}</span>`;
+  const btn = (act, label, attrs, main) => `<button class="${main ? "btn" : "btn quiet"}" data-act="${act}" ${attrs || ""}>${label}</button>`;
+  const seg = (act, items, on, label) => `<div class="seg" role="group" aria-label="${label}">${Object.keys(items).map(k => `<button data-act="${act}" data-v="${k}" aria-pressed="${k === on}">${items[k]}</button>`).join("")}</div>`;
+  const tabs = (base, items, on, label) => `<nav class="tabs" aria-label="${label}">${Object.keys(items).map(k => `<a href="#${base}/${k}" ${k === on ? 'aria-current="page"' : ""}>${items[k]}</a>`).join("")}</nav>`;
+  const head = (h, right) => `<div class="head"><h1>${h}</h1>${right || ""}</div>`;
+  const pages = ps => ps.length === B.PATHS.length ? "Every page" : ps.map(title).join(", ");
+  /* One line of source, with what changed marked. */
+  function diff(a, b) {
+    const side = (from, to, tag) => { const t = B.cut(from); let out = "", at = 0; B.hunks(t, B.cut(to)).forEach(h => { const gone = t.slice(h[0], h[1]).join(""); out += esc(t.slice(at, h[0]).join("")) + (gone ? `<${tag}>${esc(gone)}</${tag}>` : ""); at = h[1]; }); return out + esc(t.slice(at).join("")); };
+    return `<pre class="diff"><code><span class="sr">Before: </span>${side(a, b, "del")}</code><code><span class="sr">After: </span>${side(b, a, "ins")}</code></pre>`;
   }
 
-  // ---- chrome -----------------------------------------------------------------------------------
-  function renderChrome(r) {
-    $("#domain").textContent = D.domain;
-    $("#audited").textContent = "" + D.order.length + " pages · WCAG 2.2 AA · 4 Dec 2026";
-    $$(".tabs a").forEach(a => { a.classList.toggle("on", a.dataset.v === (r.v === "lens" ? "lens" : r.v)); a.setAttribute("aria-current", a.classList.contains("on") ? "page" : "false"); });
-    $('.tabs a[data-v="lens"]').href = lensHash(r.path || "/", r.mode || "barriers");
-    const mine = D.fixes.filter(f => waitingOn(f, S.who)).length + (S.who === "ruth" && S.statement.ready && !S.statement.signed ? 1 : 0);
-    $("#qcount").textContent = mine || "";
-    $("#qcount").hidden = !mine;
-    $("#as").innerHTML = Object.entries(D.team).map(([k, p]) =>
-      `<button type="button" data-who="${k}" aria-pressed="${k === S.who}"><b>${esc(p.name.split(" ")[0])}</b>${esc(p.title.replace(", Saltmarsh Ferries", ""))}</button>`).join("");
-    const sc = score(), j = journeyNow(), oc = openCauses();
-    const blockedGroups = Object.keys(D.people).filter(p => j.some(s => s.people[p].status === "blocked"));
-    const up = sc - D.score;
-    $("#status").innerHTML =
-      `<span><b>${sc}</b>/100 score${up > 0 ? ` <span class="up">+${up} since the audit</span>` : ""}</span>` +
-      `<span><b>${oc.length}</b>root causes open of ${D.causes.length}</span>` +
-      `<span><b>${blockedGroups.length}</b>${blockedGroups.length === 1 ? "group" : "groups"} blocked from booking</span>` +
-      `<span><b>${shipped().length}</b>fixes shipped</span>` +
-      `<span style="margin-left:auto">Viewing as <strong>${esc(me().name)}</strong>, ${esc(me().title)} · <button class="btn ghost" id="reset" type="button" style="padding:3px 10px;font-size:12px">Reset demo</button></span>`;
+  // ---- frames -------------------------------------------------------------------------------------
+  const FRAME = "#cc-layer{position:absolute;inset:0 auto auto 0;pointer-events:none;z-index:9}#cc-layer svg{position:absolute;left:0;top:0;fill:none;stroke:#1b1c1e;stroke-width:2;stroke-dasharray:5 4}" +
+    ".cc-m{position:absolute;border:2px solid currentColor;border-radius:3px;box-shadow:0 0 0 1px #fff}.cc-m.hot{outline:5px solid #ffcd00}.cc-m.blocked,.cc-b.blocked{color:#b3123f}.cc-m.hard,.cc-b.hard{color:#a14a00}.cc-m.friction,.cc-b.friction{color:#5d5d12}.cc-m.stop{color:#1b1c1e;opacity:.55}" +
+    ".cc-b{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;min-width:24px;height:24px;padding:0 5px;border:2px solid #fff;border-radius:3px;background:currentColor;font:700 13px/1 system-ui;white-space:nowrap;cursor:pointer}.cc-b::first-line{color:#fff}.cc-b.stop{color:#1b1c1e;border-radius:12px}";
+  function doc(web, path, live) {
+    let h = B.core.numbered(web.pages[path]).replace(/<link [^>]*href="\/site\.css"[^>]*>/, "").replace(/src="(\/[^"]+)"/g, (m, p) => D.img[p] ? `src="${D.img[p]}"` : "").replace(/<meta [^>]*name="viewport"[^>]*>/, "");
+    h = h.replace("</head>", () => `<style>${D.present}\n${web.css}${live ? FRAME : ""}</style></head>`);
+    return live ? h.replace("</body>", () => `<script>${D.frame}</` + "script></body>") : h;
+  }
+  const thumb = (web, path) => `<span class="thumb"><iframe tabindex="-1" aria-hidden="true" title="" sandbox="" srcdoc="${esc(doc(web, path))}"></iframe></span>`;
+
+  // ---- journey ------------------------------------------------------------------------------------
+  const ends = (journey, g) => journey.find(s => s.people[g].status === "blocked");
+  function journeyView() {
+    const p = B.plan(S), v = ui.when === "audit" ? B.base() : ui.when === "release" ? B.planned(S, p.order) : B.view(S), done = v.journey;
+    const row = g => {
+      const end = ends(done, g); let past = false;
+      return `<tr><th scope="row">${esc(PEOPLE[g])}</th>` + done.map((s, i) => {
+        const st = s.people[g].status, cls = `${past ? "past" : ""} ${st === "blocked" && !past ? "stop" : ""}`; if (st === "blocked") past = true;
+        return `<td class="${cls}"><button data-act="cell" data-g="${g}" data-p="${esc(s.path)}" aria-label="${esc(PEOPLE[g])}, ${esc(s.label)}: ${WORD[st]}">${mark(st)}<span>${WORD[st]}</span></button></td>`;
+      }).join("") + `<td class="end ${end ? "no" : "yes"}">${end ? "Stopped" : "Through"}</td></tr>`;
+    };
+    const through = GROUPS.filter(g => !ends(done, g)).length;
+    return head("Booking journey", seg("when", { audit: "4 Dec audit", now: "Now", release: "After release" }, ui.when, "Which version of the site")) +
+      `<div class="cols planner"><section class="sheet route" aria-label="Journey by people"><p class="sum"><b>${through} of ${GROUPS.length}</b> groups get through. Score <b>${v.score}</b>.</p>
+      <table><thead><tr><td></td>${done.map(s => `<th scope="col"><a href="${lensHash("barriers", s.path)}">${thumb(v.web, s.path)}${esc(s.label)}</a></th>`).join("")}<td></td></tr></thead><tbody>${GROUPS.map(row).join("")}</tbody></table></section>
+      <section class="sheet plan" aria-labelledby="plan-h">${planner(p)}</section></div>`;
+  }
+  function planner(p) {
+    const left = D.fixes.filter(f => !["shipped", "rejected", "cleared"].includes(B.status(S, f)));
+    if (!left.length) return '<h2 id="plan-h">Next release</h2><p class="empty">Every fix is shipped.</p>';
+    const marks = p.marks.slice(), items = []; let h = 0;
+    const flush = n => { while (marks.length && marks[0].after <= n) { const m = marks.shift(); if (m.at) items.push(`<li class="goal">${mark("ok")}<span>${esc(WHO[m.group])} ${m.level === 2 ? "get through easily" : "get through"}</span><span class="num">${m.at} h</span></li>`); } };
+    flush(0);
+    p.order.forEach((id, i) => { const f = B.fixById[id], st = B.status(S, f); h += S.fx[id].hours; items.push(`<li><a href="#fixes/${id}">${esc(f.title)}</a><span class="soft">${STATUS(f, st)}</span><span class="num">${S.fx[id].hours} h</span></li>`); flush(i + 1); });
+    const can = p.order.filter(id => B.mine(S, B.fixById[id]) && !["unassigned"].includes(B.status(S, B.fixById[id])));
+    const what = role() === "dev" ? ["ship", "Ship"] : ["approve", "Approve"];
+    return `<h2 id="plan-h">Next release</h2><div class="hours"><label for="hrs">Hours</label><input type="range" id="hrs" min="0" max="40" step="0.5" value="${S.plan.hours}"><output for="hrs">${S.plan.hours} h</output></div>
+      <details ${ui.must ? "open" : ""} id="must"><summary>Must get through${S.plan.must.length ? `: ${S.plan.must.map(g => PEOPLE[g]).join(", ")}` : ""}</summary><div class="checks">${GROUPS.map(g => `<label><input type="checkbox" data-must="${g}" id="must-${g}" ${S.plan.must.includes(g) ? "checked" : ""}>${esc(PEOPLE[g])}</label>`).join("")}</div></details><div id="plan-rest">
+      ${items.length ? `<ol class="steps">${items.join("")}</ol>` : '<p class="empty">Nothing fits in these hours.</p>'}
+      ${p.next ? `<p class="soft next">${p.next.hours} h more lets ${esc(mid(WHO[p.next.group]))} through.</p>` : ""}
+      ${can.length ? btn("many", `${what[1]} ${plural(can.length, "fix")}`, `data-what="${what[0]}" data-ids="${can.join(",")}"`, true) : ""}</div>`;
+  }
+  /* Moving the slider redraws around it: a replaced slider would drop the drag, a replaced thumbnail would flash. */
+  function replan() {
+    const t = document.createElement("template"); t.innerHTML = journeyView();
+    [".sum", ".route tbody", "#plan-rest", "#must summary", ".hours output"].forEach(q => { $(q).innerHTML = $(q, t.content).innerHTML; });
+    const next = $$(".thumb iframe", t.content); $$(".thumb iframe").forEach((f, i) => { const d = next[i].getAttribute("srcdoc"); if (f.getAttribute("srcdoc") !== d) f.srcdoc = d; });
+  }
+  function STATUS(f, st) {
+    st = st || B.status(S, f);
+    if (st === "waiting") return "Needs " + B.lacks(S, f).map(r => ({ a11y: "lead", brand: "brand" }[r])).join(" and ");
+    return { ready: "Ready to ship", shipped: `Merged #${S.fx[f.id].pr}`, rejected: "Rejected", cleared: "No longer needed", unassigned: "Not assigned", assigned: S.fx[f.id].assignee }[st];
+  }
+  function openCell(g, path) {
+    const v = ui.when === "audit" ? B.base() : ui.when === "release" ? B.planned(S, B.plan(S).order) : B.view(S), hits = v.causes.filter(c => c.people.includes(g) && c.pages.includes(path));
+    sheet(`${WHO[g]}: ${T.journey.find(j => j[0] === path)[1]}`, hits.length ? `<ul class="rows">${hits.map(c => { const f = B.fixFor(S, B.core.causeKey(c)); return `<li>${impact(c.impact)}<span class="grow">${esc(c.title)}<small>${esc(c.evidence[0])}</small></span>${f ? `<a href="#fixes/${f.id}">Fix</a>` : ""}</li>`; }).join("")}</ul>` : '<p class="empty">No barriers found here.</p>',
+      `<a class="btn quiet" href="${lensHash(LENS_FOR[g] || "barriers", path)}">Open the page</a>`);
+  }
+  function sheet(h, body, foot) {
+    let d = $("#sheet"); if (!d) { d = document.createElement("dialog"); d.id = "sheet"; document.body.appendChild(d); d.addEventListener("click", e => { if (e.target === d || e.target.closest("a")) d.close(); }); }
+    d.setAttribute("aria-labelledby", "sheet-h"); d.innerHTML = `<div class="in"><div class="head"><h2 id="sheet-h">${esc(h)}</h2>${btn("close", "Close")}</div>${body}${foot ? `<div class="acts">${foot}</div>` : ""}</div>`; d.showModal();
   }
 
-  // ---- journey ----------------------------------------------------------------------------------
-  function viewJourney() {
-    const j = journeyNow(), sc = score();
-    const blocked = Object.keys(D.people).filter(p => j.some(s => s.people[p].status === "blocked"));
-    const worst = openCauses().slice().sort((a, b) => b.weight - a.weight).slice(0, 6);
-    let h = `<h1>Can everyone book a crossing?</h1><p class="lede">The audit walked the four booking steps of ${esc(D.domain)} as six groups of people. Each square is the worst thing that group meets at that step. Open one to see it on the page.</p>`;
-    h += `<div class="split"><div>`;
-    h += `<div class="card verdict"><div class="big">${blocked.length ? blocked.length + " of 6" : "0 of 6"}</div><p><strong>${blocked.length ? "groups can't finish a booking." : "groups are blocked. Everyone can finish a booking."}</strong> ` +
-      (blocked.length ? esc(blocked.map(p => D.people[p]).join(", ")) + " hit a blocker on the way. " : "") +
-      `Score ${sc}/100${sc !== D.score ? ` (was ${D.score} at the audit)` : ""}. Approved fixes raise it as Tom ships them.</p></div>`;
-    h += `<div class="card" style="padding:18px"><div class="steps"><div class="head"></div>`;
-    j.forEach((s, i) => {
-      h += `<div class="head"><div class="thumb"><iframe tabindex="-1" aria-hidden="true" sandbox="" data-thumb="${esc(s.path)}"></iframe><a href="${lensHash(s.path)}" aria-label="Open ${esc(s.label)} in the page lens"></a></div>` +
-        `<div class="num" style="margin-top:8px">STEP ${i + 1}</div><div class="lbl">${esc(s.label)}</div><div class="pth">${esc(s.path)}</div></div>`;
-    });
-    Object.entries(D.people).forEach(([p, label]) => {
-      h += `<div class="prow"><div class="who">${esc(label)}</div>`;
-      j.forEach(s => {
-        const c = s.people[p];
-        const word = { blocked: "Blocked", hard: "Hard", friction: "Friction", ok: "Gets through" }[c.status];
-        h += `<div class="cell"><a class="s-${c.status}" href="${lensHash(s.path, MODE_FOR[p] || "barriers")}">${word}<small>${c.rules.length ? esc(c.rules.slice(0, 2).join(", ")) + (c.rules.length > 2 ? " +" + (c.rules.length - 2) : "") : "nothing found"}</small></a></div>`;
-      });
-      h += `</div>`;
-    });
-    h += `</div><div class="legend"><span class="chip s-blocked">Blocked</span> a critical barrier: they can't go on <span class="chip s-hard">Hard</span> serious: they need help or a workaround <span class="chip s-friction">Friction</span> slows them down <span class="chip s-ok">Gets through</span></div></div></div>`;
-    h += `<aside class="card panel"><h2>Where to start</h2><p class="plain">Root causes by weight: how bad, times how many pages share the same source. One template fix clears every page it reaches.</p>`;
-    worst.forEach(c => {
-      const fid = fixOfCause[c.id];
-      const st = fid ? status(fixById[fid]) : ["ticket", "No fix yet"];
-      h += `<a class="fitem" href="${fid ? "#queue/" + fid : "#barriers"}" style="text-decoration:none;color:inherit"><span class="chip i-${c.impact}">${c.impact}</span> <span class="tag">${c.scope === "sitewide" ? "every page" : c.pages.length + (c.pages.length > 1 ? " pages" : " page")}</span> <span class="st ${st[0]}" style="float:right">${esc(st[1])}</span>` +
-        `<span class="t">${esc(c.title)}</span><span class="e">${esc(c.sig)}</span></a>`;
-    });
-    if (!worst.length) h += `<p>Nothing open. Every root cause found by the automated audit is fixed.</p>`;
-    h += `<p class="plain" style="margin-top:12px">Automated rules can't check everything: ${Object.keys(D.manual).length} criteria, such as focus order and error messages, still need a person. They are listed in the report.</p></aside></div>`;
-    $("#view").innerHTML = h;
-    $$("iframe[data-thumb]").forEach(fr => { fr.srcdoc = frameDoc(fr.dataset.thumb, "barriers", { still: true }); });
-  }
-
-  // ---- page lens --------------------------------------------------------------------------------
-  function viewLens(r) {
-    const pg = D.pages[r.path], fixed = fixedFindings();
-    const counts = p => D.findings.filter(f => f.path === p && !fixed.has(f.i)).length;
-    const modes = [["barriers", "Barriers"], ["sr", "Screen reader"], ["keyboard", "Keyboard"], ["lowvision", "Low vision"], ["after", "After fixes"]];
-    let h = `<div class="lensbar"><div class="seg" role="group" aria-label="Lens mode">` +
-      modes.map(([m, l]) => `<button type="button" data-mode="${m}" aria-pressed="${m === r.mode}">${l}</button>`).join("") + `</div>` +
-      `<div class="pages" role="navigation" aria-label="Audited pages">` +
-      D.order.map(p => `<a href="${lensHash(p, r.mode)}" class="${p === r.path ? "on" : ""}" ${p === r.path ? 'aria-current="page"' : ""}>${esc(p)}${counts(p) ? `<i>${counts(p)}</i>` : ""}</a>`).join("") + `</div></div>`;
-    h += `<div class="split"><div class="frame"><div class="chrome"><span class="dots"><i></i><i></i><i></i></span>${esc(D.domain + r.path)}<span style="margin-left:auto">${esc(pg.title || "(no title)")}</span></div>` +
-      `<iframe id="frame" title="${esc(D.domain + r.path)} as audited" sandbox="allow-scripts"></iframe></div>`;
-    h += `<aside class="card panel" id="side">${lensPanel(r, pg, fixed)}</aside></div>`;
-    $("#view").innerHTML = h;
-    const fr = $("#frame");
-    frameWin = fr.contentWindow;
-    fr.srcdoc = frameDoc(r.path, r.mode);
-  }
-
-  function lensPanel(r, pg, fixed) {
-    const fs = D.findings.filter(f => f.path === r.path).sort((a, b) => (fixed.has(a.i) - fixed.has(b.i)) || IMPACT_RANK[b.impact] - IMPACT_RANK[a.impact]);
-    let h = "";
-    frameMarks = [];
-    if (r.mode === "barriers" || r.mode === "lowvision") {
-      const list = r.mode === "lowvision" ? fs.filter(f => f.people.includes("low-vision")) : fs;
-      h += r.mode === "lowvision"
-        ? `<h2>Low vision</h2><p class="plain">The frame is blurred and flattened the way many people with low vision see a screen. Text below 4.5:1 is the first thing to go. Each contrast fix shows the nearest colour that passes.</p>`
-        : `<h2>${list.filter(f => !fixed.has(f.i)).length} barriers on this page</h2><p class="plain">Numbers on the page match the list. Click either to find the other. Faults that come from the shared header or footer are fixed once, in the template.</p>`;
-      list.forEach((f, k) => {
-        const done = fixed.has(f.i), c = causeById[f.cause], fid = fixOfCause[f.cause];
-        frameMarks.push({ n: f.node, cls: done ? "fixed" : f.impact, label: k + 1 });
-        h += `<button type="button" class="fitem${done ? " done" : ""}" data-node="${f.node}" data-fix="${fid || ""}"><span class="chip i-${f.impact}">${k + 1} · ${f.impact}</span> <span class="tag">WCAG ${esc(f.sc)}</span>${c.scope !== "page" ? ` <span class="tag">${c.scope}</span>` : ""}` +
-          `<span class="t">${esc(D.rules[f.rule].title)}</span><span class="e">${esc(f.evidence)}</span>` +
-          (f.fg ? `<span class="sw"><i style="background:${f.bg};color:${f.fg}">Aa</i>${f.ratio}:1, needs ${f.need}:1${fid && fixById[fid].swatch ? ` <i style="background:${f.bg};color:${swatchAfter(fixById[fid])}">Aa</i>fix` : ""}</span>` : "") + `</button>`;
-      });
-      if (!list.length) h += `<p>Nothing found for this lens on this page.</p>`;
-    } else if (r.mode === "sr") {
-      const lines = pg.sr;
-      h += `<h2>What a screen reader says</h2><p class="plain">Read in page order, the way NVDA or VoiceOver would. Red lines are where a listener loses the thread.</p>` +
-        `<div class="speak"><button class="btn ghost" type="button" id="speak">Read aloud</button><button class="btn ghost" type="button" id="hush">Stop</button></div><ul class="sr">`;
-      lines.forEach(l => {
-        const bad = l.rules.length && l.rules.some(rr => D.findings.some(f => f.path === r.path && f.node === l.node && f.rule === rr && !fixed.has(f.i)));
-        if (bad) frameMarks.push({ n: l.node, cls: "critical", label: "!" });
-        h += `<li class="${bad ? "bad" : ""}${l.kind === "landmark" ? " land" : ""}" data-node="${l.node}" tabindex="0"><span class="k">${esc(l.kind)}</span><span>${esc(l.say)}</span>${bad ? `<span class="r">${esc(l.rules.join(", "))}</span>` : ""}</li>`;
-      });
-      h += `</ul>`;
+  // ---- pages --------------------------------------------------------------------------------------
+  function pageParts(r) {
+    const v = r.after ? B.allFixed(S) : B.view(S), fs = v.findings.filter(f => f.path === r.path), root = v.roots[r.path];
+    let marks = [], side = "", path = false;
+    const groups = []; fs.forEach(f => { const k = f.rule + "|" + f.sig; let g = groups.find(x => x.k === k); if (!g) groups.push(g = { k, f, nodes: [] }); g.nodes.push(f.node); });
+    groups.sort((a, b) => a.nodes[0] - b.nodes[0]);
+    const rows = list => list.length ? `<ol class="rows">${list.map(g => { const fx = B.fixFor(S, g.k); return `<li data-n="${g.nodes[0]}"><button class="pin ${CLS[g.f.impact]}" data-act="hot" data-n="${g.nodes[0]}" aria-label="Show ${groups.indexOf(g) + 1} on the page">${groups.indexOf(g) + 1}</button><span class="grow">${esc(T.rules[g.f.rule][3])}<small>${esc(g.f.evidence)}</small></span>${fx && !r.after ? `<a href="#fixes/${fx.id}">Fix</a>` : ""}</li>`; }).join("")}</ol>` : '<p class="empty">No barriers found.</p>';
+    const pins = list => list.forEach(g => g.nodes.forEach((n, i) => {
+      const same = marks.find(m => m.n === n), no = i ? null : String(groups.indexOf(g) + 1);
+      if (same) { if (no) same.label = same.label ? same.label + ", " + no : no; } else marks.push({ n, cls: CLS[g.f.impact], label: no });
+    }));
+    if (r.mode === "sr") {
+      const lines = B.core.screenReader(root, fs);
+      side = `<div class="bar">${btn("speak", ui.speaking ? "Stop" : "Listen", 'id="speak"')}</div><ol class="said">${lines.map(l => `<li><button data-act="hot" data-n="${l.node}" class="${l.kind}${l.rules.length ? " bad" : ""}">${esc(l.say)}${l.rules.length ? `<small>${esc(T.rules[l.rules[0]][3])}</small>` : ""}</button></li>`).join("")}</ol>`;
+      marks = lines.filter(l => l.rules.length).map(l => ({ n: l.node, cls: CLS[T.rules[l.rules[0]][2]], label: null }));
     } else if (r.mode === "keyboard") {
-      const t = pg.tab;
-      h += `<h2>Where Tab goes</h2><p class="plain">Every stop in order. A stop is red when you can't see where focus is, it has no name, or it is hidden from screen readers. Controls built from a div never get a stop.</p>` +
-        `<div class="speak"><button class="btn" type="button" id="tabstep">Press Tab</button><span class="hint" id="tabsay"></span></div><ol class="tabs-list">`;
-      t.stops.forEach((s, k) => {
-        const why = [!s.visible_focus && "no visible focus", s.name === "(no name)" && "no name", s.hidden && "hidden from screen readers"].filter(Boolean);
-        frameMarks.push({ n: s.node, cls: why.length ? "bad" : "stop", label: k + 1 });
-        h += `<li data-node="${s.node}" data-say="${esc(s.name)}" data-why="${esc(why.join(", "))}"><span class="n${why.length ? " bad" : ""}">${k + 1}</span><span><strong>${esc(s.name)}</strong> <span class="tag">${esc(s.tag)}</span></span>${why.length ? `<span class="why">${esc(why.join(", "))}</span>` : ""}</li>`;
-      });
-      h += `</ol>`;
-      if (t.skipped.length) {
-        h += `<h2 style="margin-top:16px">Never reached</h2>`;
-        t.skipped.forEach(s => {
-          frameMarks.push({ n: s.node, cls: "skip", label: "×" });
-          h += `<div class="fitem" data-node="${s.node}"><span class="chip i-critical">skipped</span><span class="t">${esc(s.name || s.tag)}</span><span class="e">a ${esc(s.tag)} with onclick: mouse only</span></div>`;
-        });
-      }
-    } else {
-      const here = D.fixes.filter(f => !f.ticket && f.pages.includes(r.path));
-      const left = D.findings.filter(f => f.path === r.path && D.fixes.every(x => x.ticket || !x.resolves.includes(f.i)));
-      h += `<h2>This page with every fix in the queue</h2><p class="plain">Rendered from the fixed source and re-audited: no fix is offered unless the re-audit shows it clears its findings and adds none.</p>`;
-      h += `<div class="box"><h3>${here.length} fixes touch this page</h3>` + here.map(f => {
-        const st = status(f);
-        return `<a class="fitem" href="#queue/${f.id}" style="text-decoration:none;color:inherit"><span class="st ${st[0]}">${esc(st[1])}</span><span class="t">${esc(f.title)}</span></a>`;
-      }).join("") + `</div>`;
-      h += `<div class="box"><h3>Still open after every fix</h3>${left.length ? left.map(f => `<p><span class="chip i-${f.impact}">${f.impact}</span> ${esc(D.rules[f.rule].title)}. ${esc(f.evidence)}. A ticket, not a code change.</p>`).join("") : "<p>Nothing. The re-audit finds no automated barrier on this page.</p>"}</div>`;
-      const sayBefore = pg.sr.filter(l => l.rules.length).length;
-      h += `<p class="plain">Screen reader lines with a problem: ${sayBefore} before, ${pg.sr_after.filter(l => l.rules.length).length} after.</p>`;
-    }
-    return h;
+      path = true; const [on, off] = B.core.stops(root), want = S.orders[r.path], draft = ui.edit && ui.edit.path === r.path ? ui.edit.list : null;
+      const issues = want ? B.core.orderDiff(want, root) : [], bad = Object.fromEntries(issues.map(i => [i.key, i]));
+      marks = on.map((s, i) => ({ n: s.node, cls: s.silent || !s.named ? "hard" : "stop", label: String(i + 1), stop: 1 })).concat(off.map(s => ({ n: s.node, cls: "blocked", label: "–" })));
+      const why = s => [bad[s.key] && bad[s.key].kind === "moved" ? (bad[s.key].after ? `Expected after ${bad[s.key].after}` : "Expected first") : "", !s.named ? "No name" : "", !s.visible ? "No visible focus" : "", s.silent ? "Hidden from screen readers" : ""].filter(Boolean).join(". ");
+      side = draft ? `<ol class="stops edit">${draft.map((s, i) => `<li><span class="n">${i + 1}</span><span class="grow">${esc(s.label)}</span><button class="mini" data-act="move" data-i="${i}" data-d="-1" id="up-${i}" aria-label="Move ${esc(s.label)} up" ${i ? "" : "disabled"}>↑</button><button class="mini" data-act="move" data-i="${i}" data-d="1" id="dn-${i}" aria-label="Move ${esc(s.label)} down" ${i < draft.length - 1 ? "" : "disabled"}>↓</button></li>`).join("")}</ol><div class="acts">${btn("order-save", "Save expected order", "", true)}${btn("order-cancel", "Cancel")}</div>`
+        : `${want ? `<div class="bar"><span class="soft">${issues.length ? plural(issues.length, "difference") + " from the expected order" : "Matches the expected order"}</span>${role() === "a11y" && !r.after ? btn("order-edit", "Edit order") : ""}</div>` : ""}
+        ${issues.filter(i => i.kind === "missing").map(i => `<p class="flag">${mark("blocked")}<span>${esc(i.label)} can't be reached with Tab</span></p>`).join("") || off.map(s => `<p class="flag">${mark("blocked")}<span>${esc(s.label)} can't be reached with Tab</span></p>`).join("")}
+        <ol class="stops">${on.map((s, i) => `<li><button data-act="hot" data-n="${s.node}"><span class="n">${i + 1}</span><span class="grow">${esc(s.label)}${why(s) ? `<small class="warn">${esc(why(s))}</small>` : ""}</span></button></li>`).join("")}</ol>`;
+    } else if (r.mode === "lowvision") {
+      const list = groups.filter(g => ["color-contrast", "focus-visible", "meta-viewport"].includes(g.f.rule)); pins(list);
+      side = `<div class="bar">${seg("see", SEE, ui.see, "Kind of low vision")}</div>${rows(list)}`;
+    } else { pins(groups); side = rows(groups); }
+    return { v, marks, side, path };
   }
-
-  // ---- barriers ---------------------------------------------------------------------------------
-  let filt = { who: "all", scope: "all" };
-  function viewBarriers() {
-    const open = new Set(openCauses().map(c => c.id));
-    let h = `<h1>Root causes</h1><p class="lede">The same fault on many pages is one item here, traced to the template or stylesheet rule that causes it. Fix the cause once and every page it reaches is clean.</p>`;
-    h += `<div class="filters" role="group" aria-label="Who it affects"><button type="button" data-fw="all" aria-pressed="${filt.who === "all"}">Everyone</button>` +
-      Object.entries(D.people).map(([k, l]) => `<button type="button" data-fw="${k}" aria-pressed="${filt.who === k}">${esc(l)}</button>`).join("") + `</div>`;
-    h += `<div class="filters" role="group" aria-label="Scope">` + [["all", "Any scope"], ["sitewide", "Every page"], ["template", "Several pages"], ["page", "One page"]]
-      .map(([k, l]) => `<button type="button" data-fs="${k}" aria-pressed="${filt.scope === k}">${l}</button>`).join("") + `</div>`;
-    const cs = D.causes.filter(c => (filt.who === "all" || c.people.includes(filt.who)) && (filt.scope === "all" || c.scope === filt.scope));
-    [1, 2, 3, 4].forEach(pr => {
-      const group = cs.filter(c => c.sc[0] === String(pr));
-      if (!group.length) return;
-      h += `<div class="principle"><h2 style="margin:0">${PRINCIPLE[pr]}</h2><span>${group.filter(c => open.has(c.id)).length} open</span></div><div class="card">`;
-      group.forEach(c => {
-        const fid = fixOfCause[c.id], st = fid ? status(fixById[fid]) : ["ticket", "Manual"];
-        const isFixed = !open.has(c.id);
-        h += `<div class="crow${isFixed ? " fixed" : ""}"><div class="bar ${c.impact}"></div>` +
-          `<div><div class="t">${esc(c.title)} <span class="tag">WCAG ${c.sc} ${c.level}</span></div><div class="sig">${esc(c.sig)}</div><div class="plain" style="margin:4px 0 0">${esc(c.why)}</div></div>` +
-          `<div><span class="chip i-${c.impact}">${c.impact}</span> <span class="tag">${c.scope === "sitewide" ? "every page" : c.scope}</span><div class="plain" style="margin:6px 0 0">${esc(c.people.map(p => D.people[p]).join(", "))}</div></div>` +
-          `<div><div class="dots" aria-label="${c.pages.length} of ${D.order.length} pages">${D.order.map(p => `<i class="${c.pages.includes(p) ? (isFixed ? "fixed" : "on") : ""}" title="${esc(p)}"></i>`).join("")}</div>` +
-          `<a href="${lensHash(c.pages[0])}" style="font-size:12.5px">see it on ${esc(c.pages[0])}</a></div>` +
-          `<div>${fid ? `<a href="#queue/${fid}" class="st ${st[0]}" style="text-decoration:none">${esc(st[1])}</a>` : ""}</div></div>`;
-      });
-      h += `</div>`;
-    });
-    if (!cs.length) h += `<p>No root cause matches these filters.</p>`;
-    $("#view").innerHTML = h;
+  let sent = null;
+  function pagesView(r) {
+    const p = pageParts(r), key = JSON.stringify([r.path, r.after, S.ops, r.after ? S.fx : 0]), old = $("#lens"), counts = B.view(S);
+    const nav = B.PATHS.map(x => { const n = new Set(counts.findings.filter(f => f.path === x).map(f => f.rule + f.sig)).size; return `<a href="${lensHash(r.after ? "after" : r.mode, x)}" ${x === r.path ? 'aria-current="page"' : ""}><span>${esc(title(x))}</span><span class="num">${n || ""}</span></a>`; }).join("");
+    const top = `<h1>${esc(title(r.path))}</h1><label class="pick"><span class="sr">Page</span><select id="page-pick">${B.PATHS.map(x => `<option value="${esc(x)}" ${x === r.path ? "selected" : ""}>${esc(title(x))}</option>`).join("")}</select></label>${seg("lens", LENS, r.mode, "Lens")}<label class="switch"><input type="checkbox" id="after" ${r.after ? "checked" : ""}>All fixes applied</label>`;
+    sent = p;
+    if (old && old.dataset.key === key) { $("#lens-top").innerHTML = top; $("#lens-nav").innerHTML = nav; $("#lens-side").innerHTML = p.side; send(); }
+    else $("#view").innerHTML = `<div class="lens" id="lens"><div class="head" id="lens-top">${top}</div><nav class="sheet list" id="lens-nav" aria-label="Pages">${nav}</nav><div class="sheet screen"><iframe id="frame" title="${esc(title(r.path))}, as audited" sandbox="allow-scripts"></iframe></div><section class="sheet side" id="lens-side" aria-label="Findings">${p.side}</section></div>`;
+    if (!old || old.dataset.key !== key) { $("#lens").dataset.key = key; $("#frame").srcdoc = doc(p.v.web, r.path, true); }
+    $(".screen").className = "sheet screen " + (r.mode === "lowvision" ? ui.see : "");
   }
-
-  // ---- fix queue --------------------------------------------------------------------------------
-  function viewQueue(r) {
-    const order = D.fixes.slice().sort((a, b) => (waitingOn(b, S.who) - waitingOn(a, S.who)) || (b.ticket ? -1 : 0) - (a.ticket ? -1 : 0));
-    const id = r.id || (order.find(f => waitingOn(f, S.who)) || order[0]).id;
-    const f = fixById[id];
-    let h = `<h1>Fix queue</h1><p class="lede">Every fix was re-audited before it got here. Priya approves each one; anything that changes the look also needs Ines, who can pick a brand colour that still passes. Tom ships, as one pull request per fix. <kbd>J</kbd> <kbd>K</kbd> move, <kbd>A</kbd> approves.</p>`;
-    h += `<div class="queue"><div class="card qlist" role="listbox" aria-label="Fixes">`;
-    order.forEach(x => {
-      const st = status(x), w = waitingOn(x, S.who);
-      h += `<button type="button" role="option" aria-selected="${x.id === id}" class="qitem${x.id === id ? " on" : ""}" data-id="${x.id}"><span class="t">${w ? "● " : ""}${esc(x.title)}</span><span class="st ${st[0]}">${esc(st[1])}</span>` +
-        `<span class="m">${esc(x.id)} · WCAG ${esc(x.sc)} · ${x.pages.length === D.order.length ? "every page" : esc(x.pages.join(" "))}</span></button>`;
-    });
-    h += `</div><div class="card detail">${fixDetail(f)}</div></div>`;
-    $("#view").innerHTML = h;
-  }
-
-  function fixDetail(f) {
-    const st = S.fx[f.id], role = me().role, s = status(f), c = causeById[f.causes[0]];
-    let h = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><span class="st ${s[0]}">${esc(s[1])}</span><span class="chip i-${f.impact}">${f.impact}</span><span class="tag">WCAG ${esc(f.sc)}</span><span class="tag">${esc(f.kind)}</span><span class="tag">${f.source === "claude" ? "drafted by Claude" : f.source === "facts" ? "Claude's draft failed; built from the image notes" : "decided in code"}</span></div>`;
-    h += `<h2>${esc(f.title)}</h2><p>${esc(f.note)}</p>`;
-    if (c) h += `<p class="plain"><strong>Why it matters:</strong> ${esc(c.why)} Clears ${f.resolves.length} findings on ${f.pages.length === D.order.length ? "every page" : esc(f.pages.join(", "))}; the re-audit found it adds none.</p>`;
-    if (f.swatch) h += swatchBox(f, role);
-    if (f.draft) {
-      const d = f.draft, failed = d.problems.length;
-      h += `<div class="box"><h3>${failed ? "Claude's draft failed its checks" : "Claude's draft passed its checks"}</h3><p class="mono" style="margin:0">${esc(d.text)}</p><ul class="checks">` +
-        (failed ? d.problems.map(p => `<li class="no">✕ ${esc(p)}</li>`).join("") + `</ul><p style="margin:10px 0 0">Used instead, from the facts on file: <span class="mono">${esc(d.used)}</span></p>`
-          : `<li class="yes">✓ says what the ${d.kind === "alt" ? "image shows" : "control does"}, no filler words</li><li class="yes">✓ every fact is in the notes on file</li></ul>`) + `</div>`;
-    }
-    if (f.ticket) {
-      h += `<div class="box"><h3>Not a code change</h3><p style="margin:0">The crossing video needs captions written from its audio. Curbcut can't write those from the page alone, so it becomes a ticket for a person.</p></div>`;
-    } else {
-      h += `<div class="diff">` + prFiles(f).map(x => `<div><h4>${esc(x.path)} · BEFORE</h4><pre class="b">${esc(x.before)}</pre></div><div><h4>AFTER</h4><pre class="a">${esc(x.after)}</pre></div>`).join("") + `</div>`;
-      h += `<div class="keys">` + f.approvals.map(r => `<span class="key${st.approved[r] ? " yes" : ""}">${st.approved[r] ? "✓ " + esc(D.team[st.approved[r]].name.split(" ")[0]) : "Waiting on " + ROLE_NAME[r]}</span>`).join("") +
-        `<span class="key${st.shipped ? " yes" : ""}">${st.shipped ? "✓ Shipped by Tom as PR #" + st.pr : "Ship: the front-end lead"}</span></div>`;
-    }
-    if (st.rejected) h += `<div class="box" style="border-color:var(--crit)"><h3>Rejected by ${esc(D.team[st.rejected.by].name)}</h3><p style="margin:0">${esc(st.rejected.reason)}</p></div>`;
-    if (st.shipped) h += `<div class="box"><h3>Pull request #${st.pr} · saltmarsh/website</h3><p class="mono" style="margin:0;font-size:12.5px">${esc(f.pr.branch)} → main · ${esc(f.pr.title)} · labels: accessibility</p></div>`;
-    h += `<div class="acts">`;
-    if (role === "client") h += `<span class="hint">Ruth reads the queue. The team decides; she signs the accessibility statement in the report.</span>`;
-    else if (f.ticket) {
-      if (role === "a11y") h += `<label class="hint" for="assignee">Assign to</label><select id="assignee"><option value="">Choose…</option><option${st.assignee === "Tom Becker" ? " selected" : ""}>Tom Becker</option><option${st.assignee === "Captioning vendor" ? " selected" : ""}>Captioning vendor</option></select>`;
-      else h += `<span class="hint">${st.assignee ? "Assigned to " + esc(st.assignee) + "." : "Priya assigns tickets."}</span>`;
-    } else if (st.rejected) h += `<button class="btn ghost" type="button" data-do="reopen">Put back in the queue</button>`;
-    else if (!st.shipped) {
-      if (f.approvals.includes(role)) h += `<button class="btn" type="button" data-do="approve" ${st.approved[role] ? "disabled" : ""}>${st.approved[role] ? "Approved" : "Approve"}</button>`;
-      if (role === "dev") h += `<button class="btn" type="button" data-do="ship" ${ready(f) ? "" : "disabled"}>Ship as a pull request</button>${ready(f) ? "" : `<span class="hint">Waiting on ${f.approvals.filter(r => !st.approved[r]).map(r => ROLE_NAME[r]).join(" and ")}.</span>`}`;
-      if (!f.approvals.includes(role) && role !== "dev") h += `<span class="hint">${esc(me().title)} doesn't approve this one.</span>`;
-      h += `<input id="why" placeholder="Reject: say why in a few words" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid var(--line);border-radius:9px;font:inherit"><button class="btn ghost" type="button" data-do="reject">Reject</button>`;
-    } else h += `<span class="hint">Shipped. The re-audit counts these findings as fixed.</span>`;
-    h += `</div>`;
-    return h;
-  }
-
-  function swatchBox(f, role) {
-    const sw = f.swatch, cur = swatchAfter(f), can = role === "brand" && !S.fx[f.id].shipped;
-    const bg = sw.bgs[0];
-    let h = `<div class="box"><h3>Colour ${can ? "(you choose)" : "(Ines chooses)"}</h3><p class="plain">${esc(sw.selector)} sits on ${sw.bgs.map(esc).join(" and ")}. It needs ${sw.need}:1 on each. The nearest passing colour keeps the look; brand colours are offered when they pass too.</p><div class="opts">`;
-    const opts = sw.options.slice();
-    if (S.fx[f.id].colour && !opts.some(o => o.color === S.fx[f.id].colour)) opts.push({ color: S.fx[f.id].colour, label: "picked", ratio: +Math.min.apply(null, sw.bgs.map(b => contrast(S.fx[f.id].colour, b))).toFixed(2) });
-    opts.forEach(o => {
-      h += `<button type="button" class="opt" data-colour="${o.color}" aria-pressed="${o.color === cur}" ${can ? "" : "disabled"}><span class="pv">` +
-        sw.bgs.map(b => `<span style="background:${b};color:${o.color}">Aa</span>`).join("") + `</span><span class="l">${o.color} · ${o.ratio}:1 · ${esc(o.label)}</span></button>`;
-    });
-    h += `<div class="opt" style="cursor:default"><span class="pv"><span style="background:${bg};color:${sw.before};text-decoration:line-through">Aa</span></span><span class="l">${sw.before} · ${contrast(sw.before, bg).toFixed(2)}:1 · today</span></div></div>`;
-    if (can) h += `<div style="display:flex;gap:8px;align-items:center;margin-top:10px"><label class="hint" for="hex">Try any colour</label><input id="hex" value="${cur}" maxlength="7" style="width:100px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:13px var(--mono)"><span class="hint" id="hexsay"></span><button class="btn ghost" type="button" data-do="usehex">Use it</button></div>`;
-    return h + `</div>`;
-  }
-
-  // ---- report -----------------------------------------------------------------------------------
-  function viewReport() {
-    const before = D.conformance, now = conformanceNow(), oc = openCauses(), sc = score();
-    const failing = now.filter(c => c.status !== "Supports");
-    const openIds = new Set(oc.map(c => c.id));
-    let h = `<article class="card doc"><p class="meta">Accessibility audit · ${esc(D.brand)} · ${esc(D.domain)} · 4 December 2026 · WCAG 2.2 level AA</p>`;
-    h += `<h1>${failing.length ? "Partially conformant" : "Conformant on every automated check"}</h1>`;
-    h += `<p>Score <strong>${sc}/100</strong> (${D.score} at the audit, ${D.score_after} with every fix in the queue). ${oc.length} of ${D.causes.length} root causes are still open across ${D.order.length} pages.</p>`;
-    h += `<h2>Conformance</h2><table><thead><tr><th>Criterion</th><th>Level</th><th>At the audit</th><th>Now</th><th>Pages</th></tr></thead><tbody>` +
-      now.map((c, k) => `<tr><td>${c.sc} ${esc(c.name)}</td><td>${c.level}</td><td class="cs ${before[k].status.split(" ")[0]}">${before[k].status}</td><td class="cs ${c.status.split(" ")[0]}">${c.status}</td><td class="mono" style="font-size:12px">${c.pages.length ? (c.pages.length === D.order.length ? "every page" : esc(c.pages.join(" "))) : "–"}</td></tr>`).join("") + `</tbody></table>`;
-    h += `<h2>Accessibility statement</h2><div class="stmtv">` + statementNow(now, oc).map(l => `<p>${esc(l)}</p>`).join("") + `</div>`;
-    const sig = S.statement;
-    h += `<div class="sign">${sig.signed ? `<span class="chip s-ok">Signed by ${esc(D.team[sig.signed].name)} for ${esc(D.brand)}</span>` :
-      sig.ready ? `<span class="chip s-friction">Ready, waiting on Ruth</span>${S.who === "ruth" ? `<button class="btn" type="button" data-do="sign">Sign the statement</button>` : ""}` :
-        `<span class="chip s-hard">Draft</span>${S.who === "priya" ? `<button class="btn" type="button" data-do="stready">Mark ready for Ruth</button>` : `<span class="hint">Priya marks it ready, then Ruth signs.</span>`}`}</div>`;
-    h += `<h2>Tickets for what's still open</h2><table><thead><tr><th>Key</th><th>Summary</th><th>Priority</th><th>Acceptance</th></tr></thead><tbody>` +
-      D.tickets.filter(t => openIds.has("C" + t.key.split("-")[1])).map(t => `<tr><td class="mono">${t.key}</td><td>${esc(t.summary)}</td><td>${t.priority}</td><td style="font-size:12.5px">${esc(t.acceptance)}</td></tr>`).join("") + `</tbody></table>`;
-    h += `<h2>Needs a person</h2><p>These criteria can't be judged from the page source. They go to a manual test with a screen reader and a keyboard:</p><p class="mono" style="font-size:13px">` +
-      Object.entries(D.manual).map(([k, v]) => esc(k + " " + v)).join(" · ") + `</p></article>`;
-    $("#view").innerHTML = h;
-  }
-  function statementNow(conf, oc) {
-    const failing = conf.filter(c => c.status !== "Supports");
-    const L = [D.statement[0], "Status: this website is " + (failing.length ? "partially conformant" : "fully conformant") + " with WCAG 2.2 level AA." +
-      (failing.length ? " " + failing.length + " of the " + conf.length + " criteria tested automatically are not yet met." : "")];
-    if (oc.length) {
-      L.push("What isn't accessible yet:");
-      oc.forEach(c => L.push("- " + c.title + (c.rule === "color-contrast" ? " in " + c.sig.split(" ")[0] : "") + " (" + (c.scope === "sitewide" ? "every page" : c.pages.slice(0, 3).join(", ") + (c.pages.length > 3 ? " …" : "")) + "). WCAG " + c.sc + "."));
-    }
-    return L.concat(D.statement.slice(-2));
-  }
-
-  // ---- evals ------------------------------------------------------------------------------------
-  function viewEvals() {
-    const e = D.evals;
-    let h = `<h1>Evals</h1><p class="lede">The same checks CI runs on every push. Faults were planted in the made-up site on purpose; the audit has to find each one, and nothing on the clean control pages.</p><div class="egrid">`;
-    h += `<div class="card"><h2>Planted faults</h2><p style="font-size:30px;font-weight:900;margin:0">${e.found} / ${e.planted}</p><p class="plain">Missed: ${e.missed.length ? esc(e.missed.join(", ")) : "none"}. Extra findings: ${e.extra.length ? esc(e.extra.join(", ")) : "none"}. Control pages (${esc(e.control_pages.join(", "))}) raised ${e.control_own.length ? esc(e.control_own.join(", ")) : "nothing of their own"}.</p></div>`;
-    h += `<div class="card"><h2>Fixes proved by re-audit</h2><table style="width:100%;font-size:13px">` + e.proofs.map(p => `<tr><td class="mono">${esc(p.fix)}</td><td>${p.resolves} cleared</td><td>${p.introduces} added</td><td class="${p.ok ? "ok" : "no"}">${p.ok ? "✓" : "✕"}</td></tr>`).join("") + `</table><p class="plain">Left open with every fix applied: ${esc(e.after_open.join(", "))} (a ticket).</p></div>`;
-    h += `<div class="card"><h2>Guardrails</h2><ul class="checks">` + Object.entries(e.guardrails).map(([k, v]) => `<li class="${v ? "yes" : "no"}">${v ? "✓" : "✕"} ${esc(k)}</li>`).join("") + `</ul></div>`;
-    h += `<div class="card"><h2>Contrast maths</h2><table style="width:100%;font-size:13px">` + e.contrast.map(c => `<tr><td><span class="sw"><i style="background:${c.bg};color:${c.fg}">Aa</i></span></td><td class="mono">${c.fg} on ${c.bg}</td><td>${c.got}:1</td><td class="${c.ok ? "ok" : "no"}">${c.ok ? "✓" : "✕"}</td></tr>`).join("") + `</table><p class="plain">The browser and Python share the formula; a test keeps them equal.</p></div>`;
-    h += `<div class="card" style="grid-column:span 2"><h2>Draft checks</h2><p class="plain">Claude's alt text and link names only reach the queue if they pass. These cases must pass or fail as expected.</p><table style="width:100%;font-size:13px">` +
-      e.drafts.map(d => `<tr><td class="tag">${esc(d.kind)}</td><td>${esc(d.text)}</td><td>${d.expected_ok ? "should pass" : "should fail"}</td><td style="color:var(--soft)">${esc(d.problems.join("; "))}</td><td class="${d.ok ? "ok" : "no"}">${d.ok ? "✓" : "✕"}</td></tr>`).join("") + `</table></div>`;
-    h += `</div><p class="plain" style="margin-top:16px">${e.ok ? "All evals pass." : "Some evals fail."}</p>`;
-    $("#view").innerHTML = h;
-  }
-
-  // ---- render and events ------------------------------------------------------------------------
-  let last = "";
-  // ---- the service: a month of monitoring (curbcut/service.py demo_run) -------------------------
-  function viewMonitor() {
-    const V = D.svc, U = V.users, runs = V.runs, first = runs[0], lastR = runs[runs.length - 1], al = V.alerts[0];
-    const who = u => (U[u] ? U[u].name : (u || "scheduler"));
-    const blocked = r => Object.values(r.journey).reduce((a, row) => a + Object.values(row).filter(s => s === "blocked").length, 0);
-    const holding = V.shipped.filter(s => s.status === "holding").length;
-    let h = `<h1>Monitoring</h1><p class="lede">The month after the audit, as the service ran it. Every fix went out as a pull request and was checked by a re-audit an hour later. Every page the CMS publishes is audited within a minute, the whole site every Monday, every open problem has a deadline, and the signed accessibility statement follows what the audits find.</p>`;
-    h += `<div class="kpis">` + [
-      [`${first.score} → ${lastR.score}`, "accessibility score, first audit to last"],
-      [`${blocked(first)} → ${blocked(lastR)}`, "journey squares where someone is blocked"],
-      [`${holding} of ${V.shipped.length}`, "pull requests still holding"],
-      ["1 h 30 min", "publish alert, raised to closed"],
-      [`v${V.statement.version} signed`, "accessibility statement, " + (V.statement.failing.length ? V.statement.failing.length + " criteria open" : "no automated criterion open")]
-    ].map(k => `<div class="card kpi"><b>${esc(k[0])}</b><span>${esc(k[1])}</span></div>`).join("") + `</div>`;
-    // every audit: score and the journey
-    h += `<div class="card pad"><h2>Every audit</h2><table class="tbl runs"><thead><tr><th>Run</th><th>When</th><th>Score</th>` + D.steps.map(s => `<th>${esc(s[1])}</th>`).join("") + `<th>What changed</th></tr></thead><tbody>` + runs.map(r => {
-      const cells = D.steps.map(s => {
-        const row = r.journey[s[0]], b = Object.keys(row).filter(p => row[p] === "blocked"), hd = Object.keys(row).filter(p => row[p] === "hard");
-        const cls = b.length ? "s-blocked" : hd.length ? "s-hard" : "s-ok";
-        const txt = b.length ? `${b.length} blocked` : hd.length ? `${hd.length} hard` : "everyone through";
-        const tip = b.concat(hd).map(p => D.people[p]).join(", ");
-        return `<td><span class="chip ${cls}" title="${esc(tip)}">${txt}</span></td>`;
-      }).join("");
-      const note = r.worse.length ? `<span class="badt">${esc(r.new.map(n => n.rule + " on " + n.path).join(", "))}</span>` : r.gone ? `<span class="okt">${r.gone} finding${r.gone === 1 ? "" : "s"} gone</span>` : `<span class="soft">no change</span>`;
-      return `<tr><td class="mono">${r.id}</td><td class="nw">${esc(r.at)}<div class="small soft">${esc(r.reason === "publish" ? "on publish, " + r.pages.join(", ") : r.reason)}${r.by ? ", " + esc(who(r.by)) : ""}</div></td><td><div class="sbar"><i style="width:${r.score}%;background:var(--${r.score >= 80 ? "ok" : r.score >= 50 ? "mod" : "crit"})"></i></div><b class="mono">${r.score}</b></td>${cells}<td class="small">${note}</td></tr>`;
-    }).join("") + `</tbody></table></div>`;
-    // the publish alert
-    if (al) {
-      const ch = al.change, w = al.worse;
-      h += `<div class="card pad alertcard"><h2>A publish that would have locked people out</h2><div class="story">` + [
-        [ch.at, `${esc(ch.editor)} published ${esc(ch.path)}`, `A “winter code” box built from a <code>&lt;div onclick&gt;</code>. It looks like a button; the keyboard can't reach it and a screen reader doesn't announce it.`],
-        [al.raised_at, "Audited within a minute", `${esc([...new Set(w.map(x => D.people[x.who]))].join(", "))}: <span class="chip s-blocked">blocked</span> at “${esc(w[0].step)}”. Alert sent to the team; the signed statement marked for review.`],
-        [al.resolved_at, "Tom swapped it for a real button", `The next publish was audited, every group got through again and the alert closed itself. The statement matched the site again, so it went back to signed.`],
-        ["deadline", "A deadline was set anyway", `The new critical problem got its 14-day deadline the moment it was found, and closed on time.`]
-      ].map((s, i) => `<div class="mstep"><span class="dot${i === 1 ? " red" : i === 2 ? " green" : ""}"></span><div class="mono small soft">${esc(s[0])}</div><b>${s[1]}</b><div class="small">${s[2]}</div></div>`).join("") + `</div></div>`;
-    }
-    // deadlines and statements
-    const late = V.deadlines.filter(d => d.on_time === false || d.status === "overdue");
-    h += `<div class="two"><div class="card pad"><h2>Deadlines</h2><p class="small soft" style="margin-top:-4px">Critical 14 days, serious 30, moderate 60, from the day a problem is found. Overdue work is escalated to the client by email.</p><table class="tbl"><thead><tr><th>Problem</th><th>Impact</th><th>Due</th><th>Closed</th></tr></thead><tbody>` +
-      late.concat(V.deadlines.filter(d => !late.includes(d)).slice(0, 7)).map(d => `<tr><td>${esc(d.title)}<div class="small soft mono">WCAG ${esc(d.sc)} · ${esc(d.pages.slice(0, 2).join(", "))}</div></td><td><span class="chip i-${d.impact}">${d.impact}</span></td><td class="nw">${esc(d.due)}</td><td class="nw small">${d.closed ? esc(d.closed) : "open"}<div class="${d.on_time ? "okt" : "badt"}">${d.on_time ? "on time" : "late, escalated " + esc((d.overdue_since || "").replace(" 08:00", ""))}</div></td></tr>`).join("") +
-      `</tbody></table><p class="small soft">${V.deadlines.length - late.length - 7 > 0 ? (V.deadlines.length - late.length - 7) + " more closed on time. " : ""}Captions were assigned to ${esc(V.tickets["T-captions-crossing"] || "a vendor")}.</p></div>`;
-    h += `<div class="card pad"><h2>The accessibility statement</h2><p class="small soft" style="margin-top:-4px">Tied to the conformance it describes: if an audit finds the site worse or better, it goes back for review and is signed again.</p>` + V.statements.map(s => `<div class="stmtv"><div><b>Version ${s.version}</b> <span class="chip s-ok">signed</span></div><div class="small soft">${esc(s.signed_at)} by Ruth Ellis (client) · ${s.failing.length ? "open: WCAG " + esc(s.failing.join(", ")) : "no automated criterion open"}</div><div class="small">${esc(s.text[1])}</div></div>`).join("") +
-      `<h2 style="margin-top:16px">Shipped and verified</h2><table class="tbl"><tbody>` + V.shipped.slice(0, 8).map(s => `<tr><td><a class="mono" href="#queue/${s.id}">${s.id}</a></td><td class="mono small">PR #${s.pr}</td><td><span class="chip i-${s.impact}">${s.impact}</span></td><td class="small"><span class="okt">${s.status}</span> <span class="soft">${esc(s.verified_by)}</span></td></tr>`).join("") + `</tbody></table><p class="small soft">${V.shipped.length - 8} more, all holding.</p></div></div>`;
-    $("#view").innerHTML = h;
-  }
-
-  function viewAdmin() {
-    const V = D.svc, R = V.roles, U = V.users, refusals = V.audit.filter(e => e.action === "refused").length;
-    let h = `<h1>Admin</h1><p class="lede">Every audit, pull request, deadline check and notice is a background job with an idempotency key. Failures retry with backoff; a job that can never succeed waits in the error queue for an admin. Every action, and every refusal, is in a hash-chained audit log.</p>`;
-    h += `<div class="kpis">` + [[V.counts.done || 0, "jobs done"], [V.notable.length, "recovered after a failure"], [refusals, "refused by role"], [V.integrations.length, "integrations, all mocked here"], [V.verify.ok ? "intact" : "broken", "audit chain"]]
-      .map((k, i) => `<div class="card kpi"><b${i === 4 ? ` class="${V.verify.ok ? "okt" : "badt"}"` : ""}>${esc(k[0])}</b><span>${esc(k[1])}</span></div>`).join("") + `</div>`;
-    h += `<div class="two"><div class="card pad"><h2>Jobs</h2><table class="tbl"><thead><tr><th>Kind</th><th class="r">Done</th><th class="r">Retried</th></tr></thead><tbody>` + V.kinds.map(k => `<tr><td class="mono">${esc(k.kind)}</td><td class="r">${k.done}</td><td class="r">${k.retried || "·"}</td></tr>`).join("") + `</tbody></table>` +
-      `<h2 style="margin-top:16px">Failures</h2>` + V.notable.map(j => `<div class="jr"><span class="mono">#${j.id} ${esc(j.kind)} ${esc(j.what)}</span> <span class="tag">done on attempt ${j.attempts}</span><div class="small soft">${esc(j.at)}: ${esc(j.error)}. Retried after 5 minutes with the same branch name, so no second pull request was opened.</div></div>`).join("") +
-      `<h2 style="margin-top:16px">Settings</h2><table class="tbl"><tbody>` + Object.keys(V.settings).map(k => `<tr><td class="mono">${k}</td><td class="mono">${esc(typeof V.settings[k] === "object" ? Object.entries(V.settings[k]).map(e => e[0] + " " + e[1] + "d").join(", ") : V.settings[k])}</td></tr>`).join("") + `</tbody></table></div>`;
-    h += `<div><div class="card pad"><h2>Who may do what</h2><table class="tbl mx"><thead><tr><th>Permission</th>` + R.roles.map(r => `<th class="c">${esc(r)}</th>`).join("") + `</tr></thead><tbody>` + Object.keys(R.actions).map(p => `<tr><td class="mono">${esc(p)}</td>` + R.actions[p].map(x => `<td class="c">${x ? '<span class="okt">●</span>' : '<span class="soft">·</span>'}</td>`).join("") + `</tr>`).join("") + `</tbody></table><p class="small soft">On top of the roles, each fix names its approvals: the accessibility lead on every fix, the brand owner as well on anything that changes the look.</p></div>` +
-      `<div class="card pad" style="margin-top:16px"><h2>Integrations</h2><table class="tbl"><tbody>` + V.integrations.map(a => `<tr><td><b>${esc(a.name)}</b></td><td><span class="tag">${a.mode}</span></td><td class="r mono">${a.calls}</td><td class="small soft mono">${esc(a.env.join(" "))}</td></tr>`).join("") + `</tbody></table></div></div></div>`;
-    h += `<div class="card pad" style="margin-top:16px"><h2>Audit log, newest first</h2><div class="audit">` + V.audit.slice(0, 16).map(e => {
-      const d = e.detail || {}, extra = d.why || d.editor || d.error || (d.to !== undefined ? (typeof d.to === "string" ? d.to : JSON.stringify(d.to)) : "") || (d.pr ? "PR #" + d.pr : "") || (d.run ? "by " + d.run : "") || (d.due ? "due " + d.due : "");
-      return `<div class="arow"><span class="mono soft">${esc(e.at)}</span><span class="act${e.action === "refused" ? " badt" : ""}">${esc(e.action)}</span><span>${esc(U[e.actor] ? U[e.actor].name : e.actor)}${e.target ? ` <span class="soft">${esc(e.target)}</span>` : ""}${extra ? `<div class="small soft">${esc(String(extra).slice(0, 110))}</div>` : ""}</span><span class="mono soft">${esc(e.hash)}</span></div>`;
-    }).join("") + `</div></div>`;
-    h += `<div class="card pad" style="margin-top:16px"><h2>Structured logs</h2><pre class="logs">${V.logs.slice(-14).map(l => esc(JSON.stringify(l))).join("\n")}</pre></div>`;
-    $("#view").innerHTML = h;
-  }
-
-  function render() {
-    const r = route();
-    renderChrome(r);
-    if (r.v !== "lens") frameWin = null;
-    ({ journey: viewJourney, lens: viewLens, barriers: viewBarriers, queue: viewQueue, report: viewReport, evals: viewEvals, monitor: viewMonitor, admin: viewAdmin })[r.v](r);
-    const key = location.hash.split("/")[0];
-    if (key !== last) { $("#view").focus({ preventScroll: true }); window.scrollTo(0, 0); last = key; }
-  }
-  window.addEventListener("hashchange", render);
-
-  let tabAt = -1;
-  document.addEventListener("click", e => {
-    const t = e.target.closest("button,[data-node]");
-    if (!t) return;
-    if (t.dataset.who) { S.who = t.dataset.who; save(); render(); toast("Viewing as " + D.team[S.who].name + "."); return; }
-    if (t.id === "reset") { S = fresh(); save(); render(); toast("Demo reset to the audit."); return; }
-    if (t.dataset.mode) { const r = route(); location.hash = lensHash(r.path, t.dataset.mode); return; }
-    if (t.dataset.fw) { filt.who = t.dataset.fw; render(); return; }
-    if (t.dataset.fs) { filt.scope = t.dataset.fs; render(); return; }
-    if (t.dataset.id) { location.hash = "#queue/" + t.dataset.id; return; }
-    const id = route().id || ($(".qitem.on") && $(".qitem.on").dataset.id);
-    if (t.dataset.colour) { act(() => Board.colour(id, t.dataset.colour)); return; }
-    const d = t.dataset.do;
-    if (d === "approve") act(() => Board.approve(id));
-    else if (d === "ship") act(() => Board.ship(id));
-    else if (d === "reject") act(() => Board.reject(id, $("#why").value));
-    else if (d === "reopen") act(() => Board.reopen(id));
-    else if (d === "usehex") act(() => Board.colour(id, $("#hex").value.trim()));
-    else if (d === "stready") act(() => Board.ready());
-    else if (d === "sign") act(() => Board.sign());
-    else if (t.id === "speak") speak();
-    else if (t.id === "hush") { if (window.speechSynthesis) speechSynthesis.cancel(); }
-    else if (t.id === "tabstep") {
-      const items = $$(".tabs-list li"); if (!items.length) return;
-      tabAt = (tabAt + 1) % items.length; const li = items[tabAt];
-      pickNode(+li.dataset.node);
-      $("#tabsay").textContent = "Stop " + (tabAt + 1) + ": " + li.dataset.say + (li.dataset.why ? " — " + li.dataset.why : " — fine");
-    } else if (t.dataset.node) {
-      pickNode(+t.dataset.node);
-    }
-  });
-  document.addEventListener("mouseover", e => { const t = e.target.closest && e.target.closest("[data-node]"); if (t) hot(+t.dataset.node); });
-  document.addEventListener("change", e => {
-    if (e.target.id === "assignee" && e.target.value) act(() => Board.assign(route().id || $(".qitem.on").dataset.id, e.target.value));
-  });
-  document.addEventListener("input", e => {
-    if (e.target.id !== "hex") return;
-    const v = e.target.value.trim(), f = fixById[route().id || $(".qitem.on").dataset.id];
-    if (!/^#[0-9a-fA-F]{6}$/.test(v)) { $("#hexsay").textContent = "use #rrggbb"; return; }
-    const w = Math.min.apply(null, f.swatch.bgs.map(b => contrast(v, b)));
-    $("#hexsay").innerHTML = `<span class="sw" style="display:inline-flex"><i style="background:${f.swatch.bgs[0]};color:${v}">Aa</i></span> ${w.toFixed(2)}:1 ${w >= f.swatch.need ? '<span class="ok">passes</span>' : '<span class="no">too low</span>'}`;
-  });
-  document.addEventListener("keydown", e => {
-    if (route().v !== "queue" || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
-    const items = $$(".qitem"), i = items.findIndex(x => x.classList.contains("on"));
-    if (e.key === "j" || e.key === "k") { const n = items[Math.max(0, Math.min(items.length - 1, i + (e.key === "j" ? 1 : -1)))]; if (n) location.hash = "#queue/" + n.dataset.id; }
-    if (e.key === "a" && items[i]) act(() => Board.approve(items[i].dataset.id));
+  const send = () => { const f = $("#frame"); if (f && sent && f.contentWindow) f.contentWindow.postMessage({ cc: "marks", marks: sent.marks, path: sent.path }, "*"); };
+  const hot = (n, scroll) => { const f = $("#frame"); if (f) f.contentWindow.postMessage({ cc: "hot", n: +n, scroll }, "*"); };
+  addEventListener("message", e => {
+    const f = $("#frame"), d = e.data || {}; if (!f || e.source !== f.contentWindow) return;
+    if (d.cc === "ready") send();
+    if (d.cc === "nav" && typeof d.href === "string") { const r = route(); if (Object.prototype.hasOwnProperty.call(D.web.pages, d.href)) location.hash = lensHash(r.after ? "after" : r.mode, d.href); }
+    if (d.cc === "pick") { hot(d.n, false); const el = $(`#lens-side [data-act="hot"][data-n="${Number(d.n)}"]`); if (el) el.focus(); }
   });
   function speak() {
-    if (!window.speechSynthesis) { toast("This browser can't speak; read the list instead."); return; }
-    speechSynthesis.cancel();
-    $$(".sr li").forEach(li => {
-      const u = new SpeechSynthesisUtterance(li.children[1].textContent);
-      u.rate = 1.15; u.onstart = () => pickNode(+li.dataset.node);
-      speechSynthesis.speak(u);
-    });
+    if (!window.speechSynthesis) return toast("This browser can't read aloud.");
+    if (ui.speaking) { ui.speaking = false; speechSynthesis.cancel(); return draw(); }
+    ui.speaking = true; draw();
+    const lines = $$("#lens-side .said button"); lines.forEach((b, i) => { const u = new SpeechSynthesisUtterance(b.firstChild.textContent); u.lang = "en"; u.onstart = () => { hot(b.dataset.n, true); }; if (i === lines.length - 1) u.onend = () => { ui.speaking = false; if (route().v === "pages") draw(); }; speechSynthesis.speak(u); });
   }
-  render();
+
+  // ---- fixes --------------------------------------------------------------------------------------
+  const FILTER = { mine: "For you", open: "Open", done: "Done" };
+  function fixList() {
+    const w = { critical: 0, serious: 1, moderate: 2, minor: 3 }, done = s => ["shipped", "cleared", "rejected"].includes(s);
+    return D.fixes.filter(f => (ui.fixes === "mine" ? B.mine(S, f) : ui.fixes === "done" ? done(B.status(S, f)) : !done(B.status(S, f))) && (!ui.group || T.rules[f.rule][5].includes(ui.group))).sort((a, b) => w[a.impact] - w[b.impact]);
+  }
+  function fixesView(r) {
+    const list = fixList(), f = r.id ? B.fixById[r.id] : list[0], orphans = B.view(S).causes.filter(c => !B.fixFor(S, B.core.causeKey(c)));
+    return head("Fixes", `${seg("filter", FILTER, ui.fixes, "Which fixes")}<label class="pick wide"><span class="sr">People</span><select id="group"><option value="">Everyone</option>${GROUPS.map(g => `<option value="${g}" ${g === ui.group ? "selected" : ""}>${esc(PEOPLE[g])}</option>`).join("")}</select></label>`) +
+      `<div class="cols listing ${r.id ? "picked" : ""}"><nav class="sheet list" aria-label="Fixes">${list.map(x => `<a href="#fixes/${x.id}" ${f && x.id === f.id ? 'aria-current="page"' : ""}>${mark(CLS[x.impact])}<span class="grow">${esc(x.title)}<small>${esc(STATUS(x))}</small></span></a>`).join("") || `<p class="empty">${ui.fixes === "mine" ? "Nothing is waiting for you." : "Nothing here."}</p>`}
+      ${ui.fixes === "open" && orphans.length ? `<h2>Without a fix</h2>${orphans.map(c => `<div class="row">${mark(CLS[c.impact])}<span class="grow">${esc(c.title)}<small>${esc(pages(c.pages))}</small></span></div>`).join("")}` : ""}</nav>
+      <section class="sheet detail" aria-label="Fix">${f ? fixDetail(f) : '<p class="empty">Choose a fix.</p>'}</section></div>`;
+  }
+  function fixDetail(f) {
+    const st = B.status(S, f), me = S.fx[f.id], live = !["shipped", "cleared"].includes(st), cs = B.view(S).causes.filter(c => (B.fixFor(S, B.core.causeKey(c)) || {}).id === f.id), rl = role(), id = `data-id="${f.id}"`;
+    const ops = live && !f.ticket ? B.fixOps(S, f) : f.ops, colour = f.swatch && B.colourOf(S, f), acts = [];
+    if (live && !me.rejected) {
+      if (!f.ticket && f.approvals.includes(rl) && !me.ok[rl]) acts.push(btn("approve", "Approve", id, true));
+      if (rl === "dev" && (st === "ready" || st === "assigned")) acts.push(btn("ship", f.ticket ? "Add captions file" : "Ship", id, true));
+      if (rl === "a11y" && cs.length) acts.push(btn("except", "Request exception", `data-key="${esc(B.core.causeKey(cs[0]))}"`));
+      if (!f.ticket && rl !== "client") acts.push(btn("reject-open", "Reject", id));
+    }
+    if (me.rejected && rl !== "client") acts.push(btn("reopen", "Reopen", id, true));
+    const swatches = f.swatch && live ? `<h3>Colour</h3><div class="swatches">${f.swatch.options.concat(f.swatch.options.some(o => o.color === colour) ? [] : [{ color: colour }]).map(o => `<button data-act="colour" ${id} data-v="${esc(o.color)}" id="sw-${esc(o.color.slice(1))}" aria-pressed="${o.color === colour}" ${rl === "brand" ? "" : "disabled"}><span class="demo" style="color:${esc(o.color)};background:${esc(f.swatch.bgs[0])}">Aa</span>${esc(o.color)}<small>${Math.min(...f.swatch.bgs.map(b => B.core.contrast(o.color, b))).toFixed(2)}:1</small></button>`).join("")}${rl === "brand" ? `<label class="any">Other<input type="color" id="colour" data-id="${f.id}" value="${esc(colour)}"></label>` : ""}</div>` : "";
+    const d = f.draft, draft = d ? `<h3>Text</h3><p class="quote">${esc(d.used)}</p>${d.problems.length ? `<p class="flag">${mark("hard")}<span>The model's draft was refused: “${esc(d.text)}” ${esc(d.problems.join("; "))}.</span></p>` : ""}` : "";
+    return `<a class="back" href="#fixes">All fixes</a><h2>${esc(f.swatch ? f.title.replace(f.swatch.after, colour) : f.title)}</h2>
+      <dl class="facts"><div><dt>Impact</dt><dd>${impact(f.impact)}</dd></div><div><dt>WCAG</dt><dd>${f.sc}</dd></div><div><dt>Pages</dt><dd>${esc(pages(f.pages))}</dd></div><div><dt>Status</dt><dd>${esc(STATUS(f, st))}</dd></div>
+      ${live && cs.length ? `<div><dt>Due</dt><dd>${day(B.due(S, cs[0]))}</dd></div>` : ""}<div><dt><label for="est">Hours</label></dt><dd>${live && ["a11y", "dev"].includes(rl) ? `<input id="est" type="number" min="0.5" max="80" step="0.5" value="${me.hours}" data-id="${f.id}">` : me.hours}</dd></div></dl>
+      ${me.rejected ? `<p class="flag">${mark("friction")}<span>${esc(name(me.rejected.by))}: ${esc(me.rejected.reason)}</span></p>` : ""}
+      ${swatches}${draft}${f.ticket ? `<p>The video needs a captions file made from its spoken audio (2:10).</p>${live && rl === "a11y" ? `<label class="field">Assign to<select id="assign" data-id="${f.id}"><option value="">Choose</option>${["Harbour Media (captions vendor)", "Leo Hart", "Tom Becker"].map(x => `<option ${x === me.assignee ? "selected" : ""}>${x}</option>`).join("")}</select></label>` : ""}` : `<h3>Change</h3>${ops.map((o, i) => `<div class="file">${esc(f.files[i] || f.files[0])}</div>${diff(o[o.length - 2], o[o.length - 1])}`).join("")}`}
+      ${ui.open === "reject:" + f.id ? `<form class="inline" data-form="reject" ${id}><label class="field">Reason<input id="reason" maxlength="500" autocomplete="off"></label>${btn("submit", "Reject", 'type="submit"', true)}${btn("cancel", "Cancel", 'type="button"')}</form>` : acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}
+      <p class="see">${f.pages.slice(0, 1).map(p => `<a href="${lensHash("barriers", p)}">See it on ${esc(title(p))}</a>`).join("")}</p>`;
+  }
+
+  // ---- gate ---------------------------------------------------------------------------------------
+  const VERDICT = { pass: ["ok", "Passes"], fail: ["blocked", "Blocked"], conflict: ["friction", "Needs an update from main"] };
+  function gateView(r) {
+    const pol = S.policy, lead = role() === "a11y", p = B.pullBy[r.id];
+    return head("Pull request gate", `<label class="pick wide">Block at<select id="block" ${lead ? "" : "disabled"}>${Object.keys(IMPACT).map(k => `<option ${k === pol.block_at ? "selected" : ""}>${k}</option>`).join("")}</select></label><label class="switch"><input type="checkbox" id="pol-focus" ${pol.focus ? "checked" : ""} ${lead ? "" : "disabled"}>Focus order</label>`) +
+      `<div class="cols listing ${r.picked ? "picked" : ""}"><nav class="sheet list" aria-label="Pull requests">${D.pulls.map(x => { const v = S.pulls[x.number].merged ? null : B.gate(S, x.number).verdict; return `<a href="#gate/${x.number}" ${x.number === r.id ? 'aria-current="page"' : ""}>${mark(v ? VERDICT[v][0] : "ok")}<span class="grow">${esc(x.title)}<small>#${x.number} ${esc(x.author)}. ${v ? VERDICT[v][1] : "Merged"}</small></span></a>`; }).join("")}</nav>
+      <section class="sheet detail" aria-label="Pull request"><a class="back" href="#gate">All pull requests</a><h2>${esc(p.title)}</h2><p class="soft">#${p.number} by ${esc(p.author)}, ${esc(p.branch)}, ${day(p.opened)}</p>
+      <div id="verdict">${gateResult(p.number)}</div>${gateCode(p.number)}</section></div>`;
+  }
+  function gateResult(n) {
+    if (S.pulls[n].merged) return `<p class="verdict">${mark("ok")}Merged</p>`;
+    const r = B.gate(S, n), w = VERDICT[r.verdict], can = role() !== "client";
+    const fix = (s, i, kind) => s && can ? btn("suggest", esc(s.text), `data-n="${n}" data-i="${i}" data-kind="${kind}"`) : "";
+    const items = r.items.map((x, i) => `<li>${impact(x.impact)}<span class="grow">${esc(x.title)}<small>${esc(x.component)}, ${x.pages.length === B.PATHS.length ? "every page" : esc(x.pages.map(title).join(", "))}. ${esc(x.evidence)}${x.was ? `. Was ${esc(x.was.split(" ")[0])}` : ""}</small>${x.excepted ? "<small>Covered by an exception</small>" : !x.blocks ? "<small>Below the policy, so it doesn't block</small>" : ""}</span>${fix(x.suggestion, i, "items")}</li>`)
+      .concat(r.focus.map((o, i) => `<li>${`<span class="imp">${mark(o.blocks ? "blocked" : "friction")}Focus</span>`}<span class="grow">Focus order changes on ${esc(title(o.path))}<small>${o.changes.map(c => c.kind === "missing" ? `${esc(c.label)} can't be reached` : `${esc(c.label)} should come ${c.after ? "after " + esc(c.after) : "first"}`).join(". ")}</small></span>${fix(o.suggestion, i, "focus")}</li>`));
+    const moves = r.journey.map(m => `<li>${mark(m.to)}<span class="grow">${esc(PEOPLE[m.who])}, ${esc(m.step)}: ${WORD[m.from].toLowerCase()} to ${WORD[m.to].toLowerCase()}</span></li>`);
+    const btns = [r.verdict === "conflict" && can ? btn("rebase", "Update from main", `data-n="${n}"`, true) : "", role() === "dev" && r.verdict !== "conflict" ? btn("merge", "Merge", `data-n="${n}" ${r.verdict === "pass" ? "" : "disabled"}`, true) : ""].join("");
+    return `<p class="verdict">${mark(w[0])}${w[1]}${r.why ? `<span class="soft">${esc(r.why)}</span>` : ""}</p>${items.length ? `<ul class="rows">${items.join("")}</ul>` : ""}${moves.length ? `<h3>On the journey</h3><ul class="rows tight">${moves.join("")}</ul>` : ""}
+      ${r.verdict !== "conflict" ? `<p class="soft">${plural(r.carried, "older barrier")} on main ${r.carried === 1 ? "doesn't" : "don't"} count against it.${r.fixed.length ? ` It also fixes ${r.fixed.length}.` : ""}</p>` : ""}${btns ? `<div class="acts">${btns}</div>` : ""}`;
+  }
+  const gateCode = n => `<h3>Change</h3>${S.pulls[n].edits.map((e, i) => `<div class="file">${e.file === "css" ? "site.css" : esc(e.file)}</div>${diff(e.before, e.after)}${S.pulls[n].merged || role() === "client" ? "" : `<label class="field">New code<textarea id="code-${i}" data-n="${n}" data-i="${i}" spellcheck="false" rows="${Math.min(8, 2 + Math.ceil(e.after.length / 70))}">${esc(e.after)}</textarea></label>`}`).join("")}`;
+
+  // ---- report -------------------------------------------------------------------------------------
+  const STAND = { "Does not support": "blocked", "Partially supports": "hard", Supports: "ok", "Automated checks pass": "ok", "Not evaluated": "friction", "Not applicable": "ok" };
+  function reportView(r) {
+    const rep = B.report(S), rows = rep.rows;
+    const down = btn("html", "Download report") + btn("csv", "Download CSV");
+    let body;
+    if (r.tab === "conformance") {
+      const by = { all: () => true, failing: x => ["Does not support", "Partially supports"].includes(x.result), untested: x => ["Automated checks pass", "Not evaluated"].includes(x.result) };
+      const n = k => rows.filter(by[k]).length;
+      body = `<div class="bar">${seg("criteria", { all: `All ${rows.length}`, failing: `Not met ${n("failing")}`, untested: `Not tested by a person ${n("untested")}` }, ui.criteria, "Which criteria")}</div>
+      <div class="sheet"><table class="data crit"><thead><tr><th scope="col">Criterion</th><th scope="col">EN 301 549</th><th scope="col">Result</th><th scope="col">How</th><th scope="col"><span class="sr">Test</span></th></tr></thead><tbody>${rows.filter(by[ui.criteria]).map(x => `<tr><th scope="row"><span class="num">${x.sc}</span> ${esc(x.name)} <span class="soft">${x.level}</span>${x.remarks ? `<small>${esc(x.remarks)}</small>` : ""}</th><td class="num">${x.clause || '<span class="soft">Not in V3.2.1</span>'}</td><td><span class="imp ${x.result === "Not evaluated" || x.result === "Automated checks pass" ? "dim" : ""}">${mark(STAND[x.result])}${x.result}</span></td><td>${esc(x.how)}</td><td>${role() === "a11y" ? btn("test", S.manual[x.sc] ? "Edit" : "Record test", `data-sc="${x.sc}" id="t-${x.sc}" aria-label="${S.manual[x.sc] ? "Edit" : "Record"} test of ${x.sc}"`) : ""}</td></tr>`).join("")}</tbody></table></div>`;
+    } else if (r.tab === "exceptions") body = exceptions();
+    else {
+      const st = B.statement(S), v = { draft: "Draft", ready: "Ready to sign", changed: "Changed since it was marked ready", signed: "Signed by Ruth Ellis", stale: "The site or the report changed since it was signed" }[st];
+      body = `<article class="sheet paper"><div class="bar"><span class="imp">${mark(st === "signed" ? "ok" : st === "stale" || st === "changed" ? "hard" : "friction")}${v}</span><span>${role() === "a11y" && !["ready", "signed"].includes(st) ? btn("ready", "Mark ready", "", true) : ""}${role() === "client" && st === "ready" ? btn("sign", "Sign", "", true) : ""}</span></div><h2>Accessibility statement for ${esc(T.brand)}</h2>${rep.doc.map(s => `<h3>${esc(s.heading)}</h3>${s.body.map(b => `<p>${esc(b)}</p>`).join("")}${s.list.length ? `<ul>${s.list.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}`).join("")}</article>`;
+    }
+    return head("Report", down) + tabs("report", { conformance: "Conformance", exceptions: "Exceptions", statement: "Statement" }, r.tab, "Report") + body;
+  }
+  const ESTATE = { proposed: "Waiting for the client", declined: "Declined", withdrawn: "Withdrawn", active: "In force", ending: "In force, ends soon", ended: "Ended" };
+  function exceptions() {
+    const causes = B.view(S).causes, d = ui.draft, lead = role() === "a11y";
+    const form = lead && ui.exc !== null ? `<form class="sheet form" data-form="exception"><h2>Request an exception</h2><label class="field full">Barrier<select id="x-cause">${causes.map(c => { const k = B.core.causeKey(c); return `<option value="${esc(k)}" ${k === ui.exc ? "selected" : ""}>${esc(c.title)}, ${esc(pages(c.pages))}: ${esc(c.evidence[0].slice(0, 60))}</option>`; }).join("")}</select></label>
+      <label class="field">Ground<select id="x-ground">${Object.keys(T.grounds).map(g => `<option value="${g}" ${d.ground === g ? "selected" : ""}>${esc(T.grounds[g][0])}, ${esc(T.grounds[g][1])}</option>`).join("")}</select></label><label class="field">Until<input type="date" id="x-until" value="${esc(d.until || "")}"></label>
+      <label class="field full">Reason<textarea id="x-reason" rows="2" maxlength="1000">${esc(d.reason || "")}</textarea></label><label class="field full">What people can do instead<input id="x-instead" maxlength="1000" autocomplete="off" value="${esc(d.instead || "")}"></label>
+      ${d.ground === "burden" ? `<label class="field">Cost of the fix (£)<input type="number" min="1" id="x-fix" value="${esc(d.fix_cost || "")}"></label><label class="field">Yearly cost of the service (£)<input type="number" min="1" id="x-run" value="${esc(d.run_cost || "")}"></label><label class="switch full"><input type="checkbox" id="x-funded" ${d.funded ? "checked" : ""}>Accessibility work gets outside funding</label>` : ""}
+      ${ui.errors.length ? `<ul class="errors full" role="alert">${ui.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<div class="acts full">${btn("submit", "Send to the client", 'type="submit"', true)}${btn("exc-cancel", "Cancel", 'type="button"')}</div></form>` : "";
+    return `${lead && ui.exc === null && causes.length ? `<div class="bar">${btn("except", "Request exception", 'data-key=""', true)}</div>` : ""}${form}${S.exceptions.length ? `<div class="sheet"><table class="data exc"><thead><tr><th scope="col">Barrier</th><th scope="col">Ground</th><th scope="col">Until</th><th scope="col">Status</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>${S.exceptions.map(e => { const st = B.core.state(e, D.today); return `<tr><th scope="row">${esc(e.title)}<small>${esc(pages(e.pages))}. ${esc(e.reason)}${e.instead ? ` Instead: ${esc(e.instead)}` : ""}</small></th><td>${esc(T.grounds[e.ground][0])}<small>${esc(T.grounds[e.ground][1])}</small></td><td class="num">${day(e.until)}</td><td>${ESTATE[st]}</td><td class="acts">${st === "proposed" && role() === "client" ? btn("accept", "Accept", `data-id="${e.id}"`, true) + btn("decline", "Decline", `data-id="${e.id}"`) : ""}${lead && ["proposed", "active", "ending"].includes(st) ? btn("withdraw", "Withdraw", `data-id="${e.id}"`) : ""}</td></tr>`; }).join("")}</tbody></table></div>` : '<p class="empty">No exceptions.</p>'}`;
+  }
+  function testSheet(sc) {
+    const w = T.wcag.find(x => x[0] === sc), m = S.manual[sc] || {};
+    sheet(`${sc} ${w[2]}`, `<form data-form="test" data-sc="${sc}"><label class="field">Result<select id="m-result">${B.RESULTS.map(x => `<option ${x === m.result ? "selected" : ""}>${x}</option>`).join("")}</select></label><label class="field">Note<textarea id="m-note" rows="3" maxlength="500">${esc(m.note || "")}</textarea></label><div class="acts">${btn("submit", "Save", 'type="submit"', true)}${m.result ? btn("untest", "Remove test", `type="button" data-sc="${sc}"`) : ""}</div></form>`);
+  }
+
+  // ---- history and settings -----------------------------------------------------------------------
+  const WHY = { baseline: "First audit", verify: "After the release", weekly: "Weekly audit", publish: "After a CMS change", merge: "After a merge" };
+  function historyView() {
+    const V = D.svc, runs = V.runs.slice().reverse();
+    const grid = j => `<svg class="mini-j" viewBox="0 0 ${T.journey.length * 14} ${GROUPS.length * 10}" role="img" aria-label="${GROUPS.filter(g => T.journey.every(s => j[s[0]][g] !== "blocked")).length} of 6 groups get through">${GROUPS.map((g, y) => T.journey.map((s, x) => `<rect class="${j[s[0]][g]}" x="${x * 14}" y="${y * 10}" width="12" height="8"/>`).join("")).join("")}</svg>`;
+    const al = V.alerts, side = al.map(a => `<li>${mark("blocked")}<span class="grow">${esc(a.change.editor)} published ${esc(a.change.path)}<small>${esc(T.rules[a.new[0].rule][3])}. ${esc(a.worse.map((w, i) => i ? mid(WHO[w.who]) : WHO[w.who]).join(", "))} blocked from ${esc(a.raised_at)} to ${esc(a.resolved_at)}</small></span></li>`);
+    return head("History", '<span class="soft">4 to 28 December</span>') + `<div class="cols hist"><section class="sheet" aria-label="Audits"><table class="data runs"><thead><tr><th scope="col">Audit</th><th scope="col">Journey</th><th scope="col">Score</th><th scope="col">Barriers</th><th scope="col">Changed</th></tr></thead><tbody>${runs.map(r => `<tr><th scope="row">${esc(r.at)}<small>${WHY[r.reason]}${r.pages ? ", " + esc(r.pages.join(", ")) : ""}</small></th><td>${grid(r.journey)}</td><td class="num">${r.score}</td><td class="num">${r.causes}</td><td>${r.new.length ? `<span class="imp">${mark("blocked")}${r.new.length} new</span>` : r.gone ? `${r.gone} gone` : '<span class="soft">None</span>'}</td></tr>`).join("")}</tbody></table></section>
+      <div class="stack"><section class="sheet"><h2>Alerts</h2><ul class="rows">${side.join("")}</ul></section>
+      <section class="sheet"><h2>Decisions</h2><ul class="rows">${V.exceptions.map(e => `<li><span class="grow">Exception ${esc(e.status)}: ${esc(e.title)}<small>${esc(e.decided_at)}, ${esc(V.users[e.decided_by].name)}. ${esc(e.note)}</small></span></li>`).join("")}${V.pulls.map(p => `<li><span class="grow">#${p.number} ${esc(p.title)}<small>Merged ${esc(p.merged_at)}</small></span></li>`).join("")}${V.statements.slice().reverse().map(s => `<li><span class="grow">Statement ${s.version} signed<small>${esc(s.signed_at)}. ${s.failing.length ? "Not met: " + s.failing.join(", ") : "No open failures"}</small></span></li>`).join("")}</ul></section>
+      <section class="sheet"><h2>Deadlines</h2><table class="data small"><thead><tr><th scope="col">Barrier</th><th scope="col">Due</th><th scope="col">Closed</th></tr></thead><tbody>${V.deadlines.slice(0, ui.all ? 99 : 6).map(d => `<tr><th scope="row">${esc(d.title)}</th><td class="num">${esc(d.due)}</td><td class="num">${esc((d.closed || "").replace(/^\w+ | \d\d:\d\d$/g, "") || "Open")}</td></tr>`).join("")}</tbody></table>${ui.all ? "" : btn("all", `Show all ${V.deadlines.length}`)}</section></div></div>`;
+  }
+  function settingsView(r) {
+    const V = D.svc, E = D.evals, table = (hs, rows, cls) => `<div class="sheet"><table class="data ${cls || ""}"><thead><tr>${hs.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows.map(c => `<tr>${c.map((x, i) => i ? `<td>${x}</td>` : `<th scope="row">${x}</th>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    const ok = b => `<span class="imp">${mark(b ? "ok" : "blocked")}${b ? "Pass" : "Fail"}</span>`, who = a => esc(V.users[a] ? V.users[a].name : a);
+    const body = {
+      evals: () => table(["Check", "Result"], [["Planted barriers found", `${E.found} of ${E.planted}`], ["False alarms on control pages", String(E.extra.length)], ["Contrast maths", ok(E.contrast.every(x => x.ok))], ["Bad drafts refused, good ones kept", ok(E.drafts.every(x => x.ok))], ["Each fix clears its barrier and adds none", ok(E.proofs.every(x => x.ok))]].concat(E.gate.map(g => [`Gate: ${esc(g.title)}`, ok(g.ok)]), Object.keys(E.guardrails).map(k => [esc(k[0].toUpperCase() + k.slice(1)), ok(E.guardrails[k])]))),
+      jobs: () => table(["Job", "Done", "Retried"], V.kinds.map(k => [esc(k.kind), k.done, k.retried]), "nums") + (V.notable.length ? table(["Failed once", "Error", "Attempts"], V.notable.map(j => [`${esc(j.kind)} ${esc(j.what)}<small>${esc(j.at)}</small>`, esc(j.error), j.attempts])) : ""),
+      roles: () => `<div class="scroll" tabindex="0" role="region" aria-label="Roles">${table(["Action"].concat(V.roles.roles.map(esc)), Object.keys(V.roles.actions).map(a => [esc(a)].concat(V.roles.actions[a].map(y => y ? '<span class="yes">Yes</span>' : '<span class="soft">No</span>'))))}</div>`,
+      integrations: () => table(["Service", "Mode", "Calls", "Settings"], V.integrations.map(i => [esc(i.name), i.mode === "mock" ? "Simulated" : "Live", i.calls, `<code>${i.env.map(esc).join(", ")}</code>`])),
+      audit: () => `<div class="bar"><label class="field row">Find<input id="find" autocomplete="off" value="${esc(ui.log)}"></label><span class="soft">${V.verify.ok ? "Hash chain intact" : "Hash chain broken"}</span></div>` + table(["When", "Who", "What", "Hash"], V.audit.filter(e => (e.at + who(e.actor) + e.action + e.target).toLowerCase().includes(ui.log.toLowerCase())).slice(0, 60).map(e => [esc(e.at), who(e.actor), `${esc(e.action)}<small>${esc(e.target)}</small>`, `<code>${esc(e.hash)}</code>`])),
+      logs: () => table(["Message", "Logger", "Detail"], V.logs.slice(-60).reverse().map(l => [esc(l.msg), esc(l.logger), `<code>${esc(Object.keys(l).filter(k => !["msg", "logger", "level"].includes(k)).map(k => k + "=" + l[k]).join(" "))}</code>`])),
+    }[r.tab]();
+    return head("Settings") + tabs("settings", SETTINGS, r.tab, "Settings") + body;
+  }
+
+  // ---- drawing ------------------------------------------------------------------------------------
+  function chrome(r) {
+    const n = { fixes: D.fixes.filter(f => B.mine(S, f)).length, gate: D.pulls.filter(p => !S.pulls[p.number].merged && B.gate(S, p.number).verdict !== "pass").length, report: role() === "client" ? S.exceptions.filter(e => e.status === "proposed").length + (B.statement(S) === "ready" ? 1 : 0) : 0 };
+    $("#nav").innerHTML = NAV.map(([k, l]) => `<a href="#${k === "pages" ? "lens/barriers/" : k}" ${k === r.v ? 'aria-current="page"' : ""}>${l}${n[k] ? `<span class="n" aria-label="${n[k]} waiting">${n[k]}</span>` : ""}</a>`).join("");
+    const p = D.team[S.who], open = ui.menu;
+    $("#menu").innerHTML = `<a class="demo-link" href="${REPO}">Demo data</a><button data-act="menu" id="menu-b" aria-expanded="${!!open}" aria-controls="menu-p"><span class="full">${esc(p.name)}</span><span class="short" aria-hidden="true">${esc(p.name.split(" ").map(x => x[0]).join(""))}</span></button>
+      <div id="menu-p" class="pop" ${open ? "" : "hidden"}>${Object.keys(D.team).map(w => `<button data-act="who" data-v="${w}" aria-pressed="${w === S.who}">${esc(D.team[w].name)}<small>${esc(D.team[w].title)}</small></button>`).join("")}<hr><a href="#settings/evals">Settings</a><a href="${REPO}">Source on GitHub</a><button data-act="reset">Start over</button></div>`;
+  }
+  let last = "";
+  function draw() {
+    const r = route(), a = document.activeElement, keep = a && a.id ? "#" + CSS.escape(a.id) : a && a.dataset && a.dataset.act ? `[data-act="${a.dataset.act}"]` + ["v", "id", "n", "i", "g", "p"].filter(k => a.dataset[k] != null).map(k => `[data-${k}="${CSS.escape(a.dataset[k])}"]`).join("") : null, sel = a && a.selectionStart;
+    chrome(r);
+    const here = r.v + ":" + (r.tab || r.id || ""), scroll = $$(".list").map(x => x.scrollTop);
+    if (r.v === "pages") pagesView(r); else { sent = null; $("#view").innerHTML = { journey: journeyView, fixes: fixesView, gate: gateView, report: reportView, history: historyView, settings: settingsView }[r.v](r); }
+    $$(".list").forEach((x, i) => { x.scrollTop = scroll[i] || 0; });
+    document.title = `${r.v === "pages" ? title(r.path) : { journey: "Booking journey", fixes: "Fixes", gate: "Gate", report: "Report", history: "History", settings: "Settings" }[r.v]} | Curbcut`;
+    if (keep) { const el = $(keep); if (el && el !== document.activeElement) { el.focus({ preventScroll: true }); if (sel != null && el.setSelectionRange) try { el.setSelectionRange(sel, sel); } catch (e) { /* not a text field */ } } }
+    last = here;
+  }
+
+  const on = {
+    skip: () => $("#view").focus(), undo() { const s = undo.pop(); if (s) { S = JSON.parse(s); save(); draw(); toast("Undone."); } },
+    menu() { ui.menu = !ui.menu; draw(); }, who(b) { undo.push(JSON.stringify(S)); S = Object.assign({}, S, { who: b.dataset.v }); ui.menu = false; ui.open = null; ui.exc = null; ui.edit = null; save(); draw(); $("#menu-b").focus(); },
+    reset() { undo.push(JSON.stringify(S)); S = B.fresh(); ui.menu = false; ui.edit = null; save(); draw(); toast("Back to the day of the audit.", true); },
+    when(b) { ui.when = b.dataset.v; draw(); }, cell: b => openCell(b.dataset.g, b.dataset.p), close: () => $("#sheet").close(), many: b => run("many", b.dataset.what, b.dataset.ids.split(",")),
+    lens(b) { const r = route(); ui.edit = null; stopTalking(); location.hash = lensHash(b.dataset.v, r.path); }, see(b) { ui.see = b.dataset.v; draw(); }, hot: b => hot(b.dataset.n, true), speak,
+    "order-edit"() { const r = route(); ui.edit = { path: r.path, list: S.orders[r.path].slice() }; draw(); }, "order-cancel"() { ui.edit = null; draw(); },
+    move(b) { const l = ui.edit.list, i = +b.dataset.i, j = i + +b.dataset.d; [l[i], l[j]] = [l[j], l[i]]; draw(); const el = $(`#${b.dataset.d < 0 ? "up" : "dn"}-${j}`); if (el) (el.disabled ? $(`#${b.dataset.d < 0 ? "dn" : "up"}-${j}`) : el).focus(); },
+    "order-save"() { const e = ui.edit; ui.edit = null; run("order", e.path, e.list); },
+    filter(b) { ui.fixes = b.dataset.v; if (route().id) location.hash = "#fixes"; draw(); }, approve: b => run("approve", b.dataset.id), ship: b => run("ship", b.dataset.id), reopen: b => run("reopen", b.dataset.id), colour: b => run("colour", b.dataset.id, b.dataset.v),
+    "reject-open"(b) { ui.open = "reject:" + b.dataset.id; draw(); $("#reason").focus(); }, cancel() { ui.open = null; draw(); },
+    except(b) { ui.exc = b.dataset.key; ui.draft = { ground: "scheduled" }; ui.errors = []; if (route().tab === "exceptions") draw(); else location.hash = "#report/exceptions"; }, "exc-cancel"() { ui.exc = null; ui.errors = []; draw(); },
+    suggest: b => run("suggest", +b.dataset.n, +b.dataset.i, b.dataset.kind), rebase: b => run("rebase", +b.dataset.n), merge: b => run("merge", +b.dataset.n),
+    criteria(b) { ui.criteria = b.dataset.v; draw(); }, test: b => testSheet(b.dataset.sc), untest(b) { $("#sheet").close(); run("record", b.dataset.sc, null); },
+    accept: b => run("decide", b.dataset.id, true), decline: b => run("decide", b.dataset.id, false), withdraw: b => run("withdraw", b.dataset.id), ready: () => run("ready"), sign: () => run("sign"), all() { ui.all = true; draw(); },
+    csv: () => download("conformance.csv", "text/csv", B.core.toCsv(B.report(S).rows)), html() { const r = B.report(S); download("accessibility-report.html", "text/html", B.core.toHtml(r.rows, r.doc, `Accessibility report: ${T.brand}`, `${T.domain}, ${B.core.longDate(D.today)}`)); },
+  };
+  const stopTalking = () => { if (ui.speaking) { ui.speaking = false; speechSynthesis.cancel(); } };
+  const readDraft = () => { const v = id => ($("#x-" + id) || {}).value || ""; ui.exc = v("cause"); ui.draft = { ground: v("ground"), until: v("until"), reason: v("reason"), instead: v("instead"), fix_cost: +v("fix") || 0, run_cost: +v("run") || 0, funded: !!($("#x-funded") || {}).checked }; };
+  document.addEventListener("click", e => {
+    const b = e.target.closest("[data-act]");
+    if (b && b.dataset.act !== "submit" && on[b.dataset.act]) { if (b.tagName === "A") e.preventDefault(); on[b.dataset.act](b); }
+    else if (ui.menu && !e.target.closest("#menu")) { ui.menu = false; chrome(route()); }
+  });
+  document.addEventListener("submit", e => {
+    const f = e.target; e.preventDefault();
+    if (f.dataset.form === "reject") { const id = f.dataset.id; if (run("reject", id, $("#reason").value)) { ui.open = null; draw(); } }
+    if (f.dataset.form === "test") { const a = [f.dataset.sc, $("#m-result").value, $("#m-note").value]; if (run("record", ...a)) { $("#sheet").close(); } }
+    if (f.dataset.form === "exception") { readDraft(); const c = B.view(S).causes.find(x => B.core.causeKey(x) === ui.exc); if (run("propose", ui.draft, c)) { ui.exc = null; ui.errors = []; draw(); } }
+  });
+  document.addEventListener("change", e => {
+    const t = e.target, r = route();
+    if (t.id === "after") location.hash = lensHash(t.checked ? "after" : r.mode, r.path);
+    if (t.id === "page-pick") location.hash = lensHash(r.after ? "after" : r.mode, t.value);
+    if (t.id === "group") { ui.group = t.value; draw(); }
+    if (t.id === "est") run("hours", t.dataset.id, t.value); if (t.id === "assign" && t.value) run("assign", t.dataset.id, t.value); if (t.id === "colour") run("colour", t.dataset.id, t.value);
+    if (t.id === "block" || t.id === "pol-focus") run("policy", { block_at: $("#block").value, focus: $("#pol-focus").checked });
+    if (t.dataset.must) { ui.must = true; S = B.act(S, "planner", S.plan.hours, $$("[data-must]").filter(x => x.checked).map(x => x.dataset.must))[0]; save(); replan(); }
+    if (t.id === "x-ground") { readDraft(); draw(); }
+  });
+  document.addEventListener("input", e => {
+    const t = e.target;
+    if (t.id === "hrs") { S = B.act(S, "planner", +t.value, S.plan.must)[0]; save(); replan(); }
+    if (t.id === "find") { ui.log = t.value; draw(); }
+    if (t.id.startsWith("code-")) { clearTimeout(on.t); on.t = setTimeout(() => { // audit what is typed, and leave the field alone
+      const edits = JSON.parse(JSON.stringify(S.pulls[t.dataset.n].edits)); edits[t.dataset.i].after = t.value;
+      try { const next = B.act(S, "edits", +t.dataset.n, edits)[0]; undo.push(JSON.stringify(S)); S = next; save(); $("#verdict").innerHTML = gateResult(+t.dataset.n); const d = $$(".diff")[t.dataset.i]; d.outerHTML = diff(edits[t.dataset.i].before, t.value); chrome(route()); } catch (x) { toast(x.message); } }, 250); }
+  });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && ui.menu) { ui.menu = false; chrome(route()); $("#menu-b").focus(); } });
+  document.addEventListener("toggle", e => { if (e.target.id === "must") ui.must = e.target.open; }, true);
+  addEventListener("hashchange", () => {
+    if (location.hash === "#view") return; if (route().v !== last.split(":")[0]) toast(""); ui.menu = false; ui.open = null; if (route().v !== "report") { ui.exc = null; ui.errors = []; } if (route().v !== "pages") { stopTalking(); ui.edit = null; }
+    const was = last; draw(); if (last !== was) { window.scrollTo(0, 0); $("#view").focus({ preventScroll: true }); }
+  });
+  draw();
 })();
