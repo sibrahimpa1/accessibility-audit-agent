@@ -49,26 +49,34 @@ The audit is one moment; a site changes every week. The service keeps watching (
 - **Deadlines.** Every open root cause gets a deadline by impact (critical 14 days, serious 30, moderate 60). A daily job marks what is overdue and emails the client, naming who it is assigned to.
 - **A statement that stays true.** The signed accessibility statement is stored with the conformance it describes. If an audit finds the site worse or better, it is marked for review; if the site goes back to what was signed, it returns to signed. A new version needs the lead and the client again.
 - **Roles and audit.** Accessibility lead, brand owner, front-end lead, client and admin. Every action and every refusal is written to a hash-chained audit log. Jobs, errors (retry or drop), settings and structured JSON logs are in the admin view and the API.
-- **Adapters.** The CMS webhook, the page fetcher, GitHub, Jira, Slack, email and Claude are interfaces with a mock (for the demo, tests and failure drills) and a live client that reads its credentials from the environment.
+- **Adapters.** The CMS webhook, the page fetcher, GitHub, Jira, Slack, email and Claude sit behind one small interface. This repo ships the mocks (for the demo, tests and failure drills); a live client is one `call(op, ...)` method per integration.
 
 The demo month (`demo_run`): the baseline on Fri 4 Dec, approvals (the client is refused, and only the front-end lead ships), every fix shipped at 14:00 and verified at 15:00, the statement signed at 16:00. On Wed 9 Dec a marketer publishes a "winter code" box built from a div; the page is audited at once, keyboard, screen reader and limited dexterity users are blocked at "Choose route and date", and the statement goes back for review; the front-end lead swaps it for a button by 11:50 and both return to normal. The captions ticket is due on 18 Dec, escalated on the 19th and closed on Mon 21 Dec, when the statement is signed again with no automated criterion open.
 
 ```bash
-docker compose up --build                     # the API on http://localhost:8010, data in ./var
-curl -H "X-User: priya" localhost:8010/api/deadlines
+python -m curbcut token priya                 # a token for Priya and its entry for CURBCUT_TOKENS in .env
+docker compose up --build                     # the API on http://localhost:8010, data in a volume
+curl -H "Authorization: Bearer $TOKEN" localhost:8010/api/deadlines
 ```
+
+- **Sign-in.** Each person has a token; the service stores only its hash and doesn't start without any (`CURBCUT_TRIAL=1` accepts an `X-User` header instead, for a trial on your own machine).
+- **CMS webhook.** Send `X-Timestamp` and `X-Signature: sha256=` + HMAC-SHA256 of `timestamp.body`. Signatures count for five minutes, and a repeated delivery changes nothing.
+- **Restarts and crashes.** Approvals, the audited site and pull requests live in the database. A change is saved completely or not at all, and a job whose worker died runs again when its lease ends. One process runs the API and the worker.
 
 | Endpoint | Who |
 |---|---|
 | `GET /api/fixes`, `/api/runs`, `/api/journey`, `/api/alerts`, `/api/shipped`, `/api/deadlines`, `/api/statement` | everyone |
 | `POST /api/fixes/{id}/approve`, `/api/fixes/{id}/colour` | accessibility lead, brand owner (each fix names its approvals) |
+| `POST /api/fixes/{id}/reject`, `/reopen` | accessibility lead, brand owner, front-end lead |
 | `POST /api/fixes/{id}/ship` | front-end lead |
 | `POST /api/tickets/{id}/assign`, `/api/statement/ready` | accessibility lead |
 | `POST /api/statement/sign` | client |
 | `POST /api/audits` | accessibility lead, front-end lead, admin |
 | `POST /api/webhooks/cms` | the CMS (signed with `CMS_WEBHOOK_SECRET`) |
 | `POST /api/errors/{job}/retry`, `/drop`, `PUT /api/settings/{key}` | admin |
-| `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs`, `/api/health` | everyone (health needs no user) |
+| `GET /api/jobs`, `/api/errors`, `/api/audit` | accessibility lead, front-end lead, admin |
+| `GET /api/logs` | admin |
+| `GET /healthz`, `/readyz` | no token |
 
 ## How it works
 

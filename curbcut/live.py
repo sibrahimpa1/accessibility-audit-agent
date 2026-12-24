@@ -22,7 +22,7 @@ def draft(kind, context, image_bytes=None, media_type="image/jpeg"):
         content.append({"type": "image", "source": {"type": "base64", "media_type": media_type,
                                                     "data": base64.b64encode(image_bytes).decode()}})
     content.append({"type": "text", "text": f"{ASK[kind]}\n\nCONTEXT:\n{context[:4000]}"})
-    msg = anthropic.Anthropic().beta.messages.create(
+    msg = anthropic.Anthropic(timeout=30, max_retries=2).beta.messages.create(
         model=MODEL, max_tokens=400, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content": content}])

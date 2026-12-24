@@ -45,7 +45,7 @@ class MockGitHub:
 class Board:
     def __init__(self, web, fixes):
         self.web, self.fixes = web, {f["id"]: f for f in fixes}
-        self.state = {fid: {"approved_by": {}, "rejected": None, "shipped": False, "assignee": None, "pr": None} for fid in self.fixes}
+        self.state = {fid: {"approved_by": {}, "rejected": None, "shipped": False, "assignee": None, "pr": None, "colour": None} for fid in self.fixes}
         self.log, self.gh = [], MockGitHub()
         self.statement = {"ready_by": None, "signed_by": None}
 
@@ -60,6 +60,8 @@ class Board:
             raise ValueError("a ticket is assigned to a person, not approved")
         if p["role"] not in fx["approvals"]:
             raise PermissionError(f"{p['title']} can't approve this; it needs " + " and ".join(ROLE_NAME[r] for r in fx["approvals"]))
+        if st["shipped"] or st["rejected"]:
+            raise ValueError("this fix is already " + ("shipped" if st["shipped"] else "rejected"))
         if fx.get("draft") and fx["draft"]["source"] == "claude" and fx["draft"]["problems"]:
             raise ValueError("the draft failed its checks")
         st["approved_by"][p["role"]] = who
@@ -72,7 +74,10 @@ class Board:
             raise PermissionError("the brand owner picks the colour")
         if not fx.get("swatch"):
             raise ValueError("this fix has no colour to choose")
+        if self.state[fid]["shipped"]:
+            raise ValueError("this fix is already shipped")
         self.fixes[fid] = F.recolour(fx, colour, self.web["css"])
+        self.state[fid]["colour"] = self.fixes[fid]["swatch"]["after"]
         self.state[fid]["approved_by"].pop("a11y", None)  # a new colour is a new change: the lead looks again
         self.log.append(("colour", fid, colour))
 
@@ -80,10 +85,20 @@ class Board:
         p = self._who(who)
         if p["role"] == "client":
             raise PermissionError("the client comments; the team decides")
-        if len(reason.split()) < 3:
+        if self.state[fid]["shipped"]:
+            raise ValueError("this fix is already shipped")
+        if not isinstance(reason, str) or len(reason.split()) < 3:
             raise ValueError("say why in a few words")
         self.state[fid]["rejected"] = {"by": who, "reason": reason}
         self.log.append(("reject", fid, who))
+
+    def reopen(self, fid, who):
+        if self._who(who)["role"] == "client":
+            raise PermissionError("the client comments; the team decides")
+        if not self.state[fid]["rejected"]:
+            raise ValueError("this fix isn't rejected")
+        self.state[fid]["rejected"] = None
+        self.log.append(("reopen", fid, who))
 
     def assign(self, fid, who, to):
         if self._who(who)["role"] != "a11y":
@@ -95,7 +110,8 @@ class Board:
         fx, st = self.fixes[fid], self.state[fid]
         return not fx["ticket"] and not st["rejected"] and all(r in st["approved_by"] for r in fx["approvals"])
 
-    def ship(self, fid, who):
+    def check_ship(self, fid, who):
+        """Everything that must hold before a pull request is opened. Returns None when already shipped."""
         p, fx, st = self._who(who), self.fixes[fid], self.state[fid]
         if p["role"] != "dev":
             raise PermissionError("only the front-end lead ships")
@@ -103,14 +119,22 @@ class Board:
             missing = [ROLE_NAME[r] for r in fx["approvals"] if r not in st["approved_by"]]
             raise PermissionError("not approved yet: needs " + " and ".join(missing) if missing else "this fix can't ship")
         if st["shipped"]:
-            return {"status": "already shipped", "pr": st["pr"]}
+            return None
         if not F.still_applies(self.web, fx):
             raise ValueError("the source changed since the audit; audit again before shipping")
-        res = self.gh.open_pr(pull_request(fx))
-        F.apply(self.web, fx)
-        st["shipped"], st["pr"] = True, res["number"]
+        return pull_request(fx)
+
+    def commit_ship(self, fid, who, number):
+        F.apply(self.web, self.fixes[fid])
+        self.state[fid]["shipped"], self.state[fid]["pr"] = True, number
         self.log.append(("ship", fid, who))
-        return {"status": "shipped", "pr": res["number"], "key": hashlib.sha256(fid.encode()).hexdigest()[:12]}
+        return {"status": "shipped", "pr": number, "key": hashlib.sha256(fid.encode()).hexdigest()[:12]}
+
+    def ship(self, fid, who):
+        pr = self.check_ship(fid, who)
+        if pr is None:
+            return {"status": "already shipped", "pr": self.state[fid]["pr"]}
+        return self.commit_ship(fid, who, self.gh.open_pr(pr)["number"])
 
     def statement_ready(self, who):
         if self._who(who)["role"] != "a11y":

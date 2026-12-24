@@ -64,7 +64,7 @@ def screen_reader(root, findings):
 
     def visit(n, hidden):
         hidden = hidden or n.get("aria-hidden") == "true"
-        if n.tag in ("head", "script", "style", "svg") or "sr-only" in n.classes() and False:
+        if n.tag in ("head", "script", "style", "svg"):
             return
         say, kind = None, "text"
         if hidden:
@@ -126,12 +126,16 @@ def tab_path(root, findings, css):
             if not [s for s, p in rules_css if s.startswith(base + ":focus-visible")]:
                 invisible |= {n.idx for n in root.walk() if dom.selector_matches(n, base)}
     stops, skipped = [], []
-    for n in root.walk():
+    # positive tabindex values come first, lowest first; everything else follows in source order
+    order = sorted(root.walk(), key=lambda n: max(R.tabindex(n) or 0, 0) or 1 << 20)
+    for n in order:
+        if (R.focusable(n) or n.get("onclick") is not None) and not dom.rendered(n, rules_css):
+            continue
         hidden = any(a.get("aria-hidden") == "true" for a in [n] + list(n.ancestors()))
         if R.focusable(n):
             stops.append({"node": n.idx, "name": R.accessible_name(n, root) or "(no name)", "tag": n.tag,
                           "visible_focus": n.idx not in invisible, "hidden": hidden})
-        elif n.get("onclick") is not None:
+        elif n.get("onclick") is not None and n.tag not in R.NATIVE | R.DELEGATES and R.tabindex(n) is None:
             skipped.append({"node": n.idx, "name": n.all_text(), "tag": n.tag})
     return {"stops": stops, "skipped": skipped}
 

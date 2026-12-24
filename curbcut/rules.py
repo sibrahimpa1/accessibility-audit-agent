@@ -46,7 +46,8 @@ IMPACT_RANK = {"critical": 4, "serious": 3, "moderate": 2, "minor": 1}
 PEOPLE = {"screen-reader": "Screen reader users", "keyboard": "Keyboard users", "low-vision": "Low vision",
           "motor": "Limited dexterity", "deaf": "Deaf or hard of hearing", "cognitive": "Cognitive or learning"}
 GENERIC = {"read more", "click here", "here", "more", "learn more", "find out more", "this page"}
-FOCUSABLE = {"a", "button", "input", "select", "textarea"}
+NATIVE = {"button", "input", "select", "textarea"}
+DELEGATES = {"html", "body", "form", "label", "main"}  # a click handler here serves the controls inside
 CRITERIA = {  # WCAG 2.2 A and AA criteria the code checks; the rest go to the manual list
     "1.1.1": "Non-text content", "1.2.2": "Captions (prerecorded)", "1.3.1": "Info and relationships",
     "1.4.3": "Contrast (minimum)", "1.4.4": "Resize text", "2.1.1": "Keyboard", "2.4.2": "Page titled",
@@ -57,21 +58,33 @@ MANUAL = {"1.2.5": "Audio description (prerecorded)", "1.3.2": "Meaningful seque
           "3.3.1": "Error identification", "3.3.2": "Labels or instructions", "3.3.7": "Redundant entry", "3.3.8": "Accessible authentication"}
 
 
+def tabindex(n):
+    """The element's tabindex as a number, or None when it has none (or an invalid one)."""
+    v = (n.get("tabindex") or "").strip()
+    return int(v) if re.fullmatch(r"-?\d{1,5}", v) else None
+
+
 def focusable(n):
-    if n.get("tabindex") not in (None, "-1") and n.get("tabindex") is not None:
+    """Reached with the Tab key. tabindex="-1" takes any element out; disabled controls are skipped."""
+    ti = tabindex(n)
+    if (ti is not None and ti < 0) or (n.tag in NATIVE and "disabled" in n.attrs):
+        return False
+    if ti is not None:
         return True
     if n.tag == "a":
         return n.get("href") is not None
-    return n.tag in ("button", "input", "select", "textarea") and n.get("type") != "hidden"
+    return n.tag in NATIVE and n.get("type") != "hidden"
 
 
 def accessible_name(n, root):
     if (n.get("aria-label") or "").strip():
         return n.get("aria-label").strip()
     if n.get("aria-labelledby"):
-        ref = next((x for x in root.walk() if x.get("id") == n.get("aria-labelledby")), None)
-        if ref:
-            return ref.all_text()
+        ids = n.get("aria-labelledby").split()
+        refs = {x.get("id"): x.all_text() for x in root.walk() if x.get("id") in ids}
+        name = " ".join(refs[i] for i in ids if refs.get(i))
+        if name:
+            return name
     if n.tag == "img":
         return (n.get("alt") or "").strip()
     if n.tag in ("input", "select", "textarea"):
@@ -91,7 +104,7 @@ def accessible_name(n, root):
         if c.tag == "img":
             parts.append(c.get("alt") or "")
         else:
-            parts.append(c.text)
+            parts.append(c.get("aria-label") or c.text)
     name = " ".join(" ".join(parts).split())
     return name or (n.get("title") or "").strip()
 
@@ -157,18 +170,19 @@ def check_page(path, html, css):
                 ph = n.get("placeholder")
                 add("label", n, re.sub(r'(name|placeholder)="[^"]*"', r'\1="…"', n.raw), f'no <label>, aria-label or title' + (f'; only a placeholder "{ph}"' if ph else ""))
 
-        if n.get("onclick") is not None and n.tag not in FOCUSABLE and n.get("tabindex") is None and n.get("role") is None:
+        if n.get("onclick") is not None and n.tag not in NATIVE | DELEGATES and tabindex(n) is None and not focusable(n):
             add("keyboard", n, n.raw, f"<{n.tag}> with onclick=\"{n.get('onclick')}\" has no tabindex, role or key handler")
 
         if n.tag in ("button", "a"):
             st = dom.own_style(n, rules)
+
             def size(k):
                 vals = [_px(st[x][0]) for x in (k, "min-" + k) if x in st]
                 vals = [v for v in vals if v is not None]
                 return max(vals) if vals else None
             w, h = size("width"), size("height")
             if (w is not None and w < 24) or (h is not None and h < 24):
-                src = (st.get("width") or st.get("min-width"))[1]
+                src = next(st[k][1] for k in ("width", "min-width", "height", "min-height") if k in st)
                 add("target-size", n, src, f"{w:g} × {h:g} px target (needs at least 24 × 24)", css=src)
 
         if n.tag == "table" and not any(c.tag == "th" for c in n.walk()):
@@ -185,11 +199,10 @@ def check_page(path, html, css):
         if n.text.strip() and n.tag not in ("title", "option", "script", "style") and not any(
                 "sr-only" in a.classes() for a in [n] + list(n.ancestors())):
             cs = dom.computed(n, rules)
-            fg, bg = cs["color"][0], cs["background"][0]
-            size, weight = _px(cs["font-size"][0]) or 16, cs["font-weight"][0]
-            need = 3.0 if dom.large_text(size, weight) else 4.5
-            ratio = dom.contrast(fg, bg)
-            if ratio < need:
+            fg, bg, size = cs["color"][0], cs["background"][0], cs["size"]
+            need = 3.0 if dom.large_text(size, cs["weight"]) else 4.5
+            ratio = dom.contrast(fg, bg) if fg and bg else None
+            if ratio is not None and ratio < need and dom.rendered(n, rules):
                 sig = f"{cs['color'][1]} {{color:{fg}}}"
                 add("color-contrast", n, sig, f"{ratio:.2f}:1 for \"{n.text.strip()[:40]}\" ({size:g}px), needs {need:g}:1",
                     fg=fg, bg=bg, ratio=round(ratio, 2), need=need, css=cs["color"][1])

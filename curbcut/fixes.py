@@ -70,6 +70,7 @@ def colour_options(fg, nearest, bgs, need, css):
 def recolour(fx, colour, css):
     """The same fix with another colour, as long as it still passes; used when the brand owner picks."""
     sw = fx["swatch"]
+    colour = dom.valid_hex(colour)
     if any(dom.contrast(colour, b) < sw["need"] for b in sw["bgs"]):
         raise ValueError(f"{colour} doesn't reach {sw['need']:g}:1 on every background")
     old = fx["ops"][0][1]

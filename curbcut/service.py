@@ -17,8 +17,12 @@ stays true, as background jobs with roles and a hash-chained audit log.
 from __future__ import annotations
 
 import calendar
+import copy
+import hashlib
 import logging
+import re
 import time
+from contextlib import contextmanager
 
 from . import audit as A, fixes as F, report as Rp, rules as R, site as S
 from .platform.adapters import Mock
@@ -35,14 +39,17 @@ USERS = {"priya": {"name": "Priya Nair", "role": "Accessibility lead"}, "ines": 
          "sam": {"name": "Sam Okafor", "role": "Admin"}}
 PERMISSIONS = {
     "audit.run": ["Accessibility lead", "Front-end lead", "Admin"], "fix.approve": ["Accessibility lead", "Brand owner"],
-    "fix.ship": ["Front-end lead"], "ticket.assign": ["Accessibility lead"], "statement.ready": ["Accessibility lead"],
+    "fix.reject": ["Accessibility lead", "Brand owner", "Front-end lead"], "fix.ship": ["Front-end lead"], "ticket.assign": ["Accessibility lead"], "statement.ready": ["Accessibility lead"],
     "statement.sign": ["Client"], "errors.manage": ["Admin"], "settings.edit": ["Admin"],
+    "ops.read": ["Accessibility lead", "Front-end lead", "Admin"], "logs.read": ["Admin"], "jobs.run": ["Front-end lead", "Admin"],
     "read": ["Accessibility lead", "Brand owner", "Front-end lead", "Client", "Admin"],
 }
 DEFAULT_SETTINGS = {"audit_weekday": "Mon", "audit_hour": 6, "verify_after_min": 60, "alert_channel": "#accessibility",
                     "deadline_days": {"critical": 14, "serious": 30, "moderate": 60, "minor": 90}}
 ENV = {"CMS webhook": ["CMS_WEBHOOK_SECRET"], "Site fetcher": ["SITE_ORIGIN"], "GitHub": ["GITHUB_TOKEN", "SITE_REPO"],
        "Jira": ["JIRA_URL", "JIRA_TOKEN"], "Slack": ["SLACK_WEBHOOK_URL"], "Email": ["SMTP_URL"], "Claude": ["ANTHROPIC_API_KEY"]}
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+MAX_PAGE = 1_000_000  # characters of HTML in one published page
 RANK = {"ok": 0, "friction": 1, "hard": 2, "blocked": 3}
 STEP = dict(S.JOURNEY)
 
@@ -55,6 +62,20 @@ def fmt(ts):
 def day(ts):
     t = time.gmtime(ts)
     return f"{t.tm_mday} {time.strftime('%b', t)}"
+
+
+def iso(ts):
+    return time.strftime("%Y-%m-%d", time.gmtime(ts))
+
+
+def check_setting(k, v):
+    """Settings are used by jobs that nobody watches, so a bad value is refused here."""
+    whole = lambda x, lo, hi: isinstance(x, int) and not isinstance(x, bool) and lo <= x <= hi  # noqa: E731
+    ok = {"audit_weekday": lambda: v in WEEKDAYS, "audit_hour": lambda: whole(v, 0, 23), "verify_after_min": lambda: whole(v, 1, 1440),
+          "alert_channel": lambda: isinstance(v, str) and re.fullmatch(r"#[a-z0-9_-]{1,79}", v) is not None,
+          "deadline_days": lambda: isinstance(v, dict) and set(v) == set(DEFAULT_SETTINGS["deadline_days"]) and all(whole(d, 1, 365) for d in v.values())}
+    if not ok[k]():
+        raise ValueError(f"{k} can't be set to that value")
 
 
 def fp(f):
@@ -84,22 +105,78 @@ class Service:
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=300)
         self.roles = Roles(USERS, PERMISSIONS)
-        self.web = web or S.site()
-        self.base = A.run(F.copy(self.web))
-        self.fixes = F.propose(self.web, self.base["findings"], self.base["causes"])
+        saved = self.s.get("site", "baseline")
+        self.baseline = {"pages": saved["pages"], "css": saved["css"]} if saved else F.copy(web or S.site())
+        if not saved:
+            self.s.put("site", "baseline", self.baseline)
+        self.web = F.copy(self.baseline)
+        self.base = A.run(F.copy(self.baseline))
+        self.fixes = F.propose(self.baseline, self.base["findings"], self.base["causes"])
         self.fx = {f["id"]: f for f in self.fixes}
         self.board = Board(self.web, self.fixes)
         self.adapters = adapters or {k: Mock(k) for k in ENV}
         self.board.gh = GitHubOut(self.adapters["GitHub"], self.board.gh)
         self.changes = []
+        self._load()
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
         self.jobs.handler("audit.run")(lambda p, j: self._audit(p))
         self.jobs.handler("fix.ship")(lambda p, j: self._ship(p))
-        self.jobs.handler("deadline.check")(lambda p, j: self._deadlines(p))
+        self.jobs.handler("deadline.check")(lambda p, j: self._atomic(self._deadlines, p))
         self.jobs.handler("notify")(lambda p, j: self.adapters["Email" if p.get("email") else "Slack"].call(
             "send", to=p.get("email") or self.s.setting("alert_channel"), text=p["text"]))
+
+    # ---------------------------------------------------------------- state that survives a restart
+    def _load(self):
+        """Put the site, the approvals and the pull requests back as the store has them."""
+        cur = self.s.get("site", "current")
+        if cur:
+            self.web["pages"], self.web["css"] = dict(cur["pages"]), cur["css"]
+        for r in self.s.list("board"):
+            fid = r["id"]
+            if fid not in self.fx:
+                continue
+            self.board.state[fid].update(r["state"])
+            if r["state"].get("colour"):
+                self.board.fixes[fid] = self.fx[fid] = F.recolour(self.fx[fid], r["state"]["colour"], self.baseline["css"])
+        for r in self.s.list("pull"):
+            self.board.gh.prs[r["branch"]] = {k: v for k, v in r.items() if not k.startswith("_")}
+        self.changes[:] = [{k: v for k, v in c.items() if not k.startswith("_")} for c in self.s.list("change")]
+
+    def _save(self, fid):
+        self.s.put("board", fid, {"id": fid, "state": self.board.state[fid]})
+
+    def _save_site(self):
+        self.s.put("site", "current", {"pages": self.web["pages"], "css": self.web["css"]})
+
+    @contextmanager
+    def change(self):
+        """One change to the shared state: saved completely, or put back as it was."""
+        with self.s.tx():
+            before = (copy.deepcopy(self.board.state), dict(self.board.fixes), dict(self.fx), F.copy(self.web), list(self.changes), dict(self.board.gh.prs))
+            try:
+                yield
+            except BaseException:
+                self.board.state, self.board.fixes, self.fx = before[:3]
+                self.web["pages"], self.web["css"] = before[3]["pages"], before[3]["css"]
+                self.changes[:] = before[4]
+                self.board.gh.prs.clear()
+                self.board.gh.prs.update(before[5])
+                raise
+
+    def _atomic(self, fn, *a):
+        with self.s.tx():
+            return fn(*a)
+
+    def tick(self):
+        """Called by the worker every few seconds: queue what the calendar asks for. The date in each
+        key makes a repeat call, or a restart, a no-op."""
+        t = time.gmtime(self.s.clock())
+        if WEEKDAYS[t.tm_wday] == self.s.setting("audit_weekday") and t.tm_hour >= self.s.setting("audit_hour"):
+            self.run_audit(None, "weekly")
+        if t.tm_hour >= 8:
+            self.check_deadlines()
 
     def _require(self, user, perm):
         try:
@@ -119,31 +196,51 @@ class Service:
         self.jobs.enqueue("notify", {"text": text, "email": email}, key=key)
 
     # ---------------------------------------------------------------- audits
-    def run_audit(self, user, reason="weekly", pages=None):
+    def run_audit(self, user, reason="weekly", pages=None, delivery=None):
         if user is not None:
             self._require(user, "audit.run")
         now = self.s.clock()
-        key = f"audit:weekly:{day(now)}" if reason == "weekly" else f"audit:{reason}:{int(now)}"
+        key = f"audit:weekly:{iso(now)}" if reason == "weekly" else f"audit:{reason}:{delivery or int(now)}"
         r = self.jobs.enqueue("audit.run", {"reason": reason, "by": user, "pages": pages}, key=key)
         if not r["duplicate"]:
             self.audit.record(user or "scheduler", "audit.queued", key, {"reason": reason, "pages": pages}, self._who(user))
         return r
 
-    def cms_published(self, path, editor, html):
-        """The CMS webhook: a page was published. The site changes and that page is audited now."""
-        self.adapters["CMS webhook"].call("published", path=path, editor=editor)
-        self.web["pages"][path] = html
+    def cms_published(self, path, editor, html, delivery=None):
+        """The CMS webhook: a page was published. The site changes and that page is audited now. The
+        same delivery sent twice changes nothing the second time."""
+        if path not in self.web["pages"]:
+            raise KeyError(path)
+        if not isinstance(html, str) or not html.strip() or len(html) > MAX_PAGE:
+            raise ValueError(f"html must be the page's source, up to {MAX_PAGE:,} characters")
+        if not isinstance(editor, str) or not 0 < len(editor) <= 80:
+            raise ValueError("editor must be a name of up to 80 characters")
         now = self.s.clock()
-        self.changes.append({"at": fmt(now), "path": path, "editor": editor})
-        self.audit.record("cms", "page.published", path, {"editor": editor})
-        return self.run_audit(None, "publish", [path])
+        delivery = delivery or hashlib.sha256(f"{now}|{path}|{html}".encode()).hexdigest()[:16]
+        old = self.jobs.by_key(f"audit:publish:{delivery}")
+        if old:
+            return {"id": old["id"], "status": old["status"], "duplicate": True}
+        self.adapters["CMS webhook"].call("published", path=path, editor=editor)
+        with self.change():
+            self.web["pages"][path] = html
+            entry = {"at": fmt(now), "path": path, "editor": editor}
+            self.changes.append(entry)
+            self._save_site()
+            self.s.put("change", delivery, entry)
+            self.audit.record("cms", "page.published", path, {"editor": editor})
+            return self.run_audit(None, "publish", [path], delivery)
 
     def _audit(self, p):
         now = self.s.clock()
         self.adapters["Site fetcher"].call("fetch", pages=p.get("pages") or list(self.web["pages"]))
-        res = A.run(F.copy(self.web))
+        with self.s.tx():
+            return self._record_audit(p, now, A.run(F.copy(self.web)))
+
+    def _record_audit(self, p, now, res):
+        """Everything one audit changes, saved together: the run, the shipped fixes it checks, alerts,
+        deadlines and the statement."""
         found = {fp(f): f for f in res["findings"]}
-        prev = (self.s.list("run") or [None])[-1]
+        prev = self.s.last("run")
         before = set(prev["fingerprints"]) if prev else {fp(f) for f in self.base["findings"]}
         prev_journey = prev["journey"] if prev else {j["path"]: {k: v["status"] for k, v in j["people"].items()} for j in self.base["journey"]}
         new = [found[k] for k in sorted(set(found) - before)]
@@ -152,7 +249,7 @@ class Service:
         worse = [{"path": path, "step": STEP[path], "who": who, "from": prev_journey[path][who], "to": st}
                  for path, row in journey.items() for who, st in row.items() if RANK[st] > RANK[prev_journey[path][who]]]
         failing = sorted(c["sc"] for c in res["conformance"] if c["status"] != "Supports")
-        rid = f"R-{len(self.s.list('run')) + 1:02d}"
+        rid = f"R-{self.s.count('run') + 1:02d}"
         rec = {"id": rid, "at": fmt(now), "ts": now, "reason": p["reason"], "by": p.get("by"), "pages": p.get("pages"),
                "score": res["score"], "causes": len(res["causes"]), "fingerprints": sorted(found), "journey": journey,
                "new": [{k: f[k] for k in ("rule", "path", "impact", "sc", "evidence")} for f in new], "gone": len(gone),
@@ -209,28 +306,53 @@ class Service:
     # ---------------------------------------------------------------- approvals and shipping
     def approve(self, user, fid):
         self._require(user, "fix.approve")
-        try:
-            ready = self.board.approve(fid, user)
-        except PermissionError as e:
-            self._refuse(user, "fix.approve", str(e))
-        self.audit.record(user, "fix.approved", fid, {"ready": ready}, self._who(user))
+        ready = self._decide(user, "fix.approve", fid, self.board.approve)
         return {"fix": fid, "ready": ready}
+
+    def _decide(self, user, perm, fid, fn, *args):
+        """One decision on the board, saved with its audit entry. A refusal is logged on its own."""
+        name = {"approve": "fix.approved", "reject": "fix.rejected", "reopen": "fix.reopened", "choose_colour": "fix.colour", "assign": "ticket.assigned"}[fn.__name__]
+        if fid not in self.fx:
+            raise KeyError(fid)
+        try:
+            with self.change():
+                out = fn(fid, user, *args)
+                self._save(fid)
+                detail = {"ready": out} if name == "fix.approved" else {"why" if name == "fix.rejected" else "to": args[0]} if args else {}
+                self.audit.record(user, name, fid, detail, self._who(user))
+                return out
+        except PermissionError as e:
+            self._refuse(user, perm, str(e))
+
+    def reject(self, user, fid, reason):
+        self._require(user, "fix.reject")
+        self._not_queued(fid)
+        self._decide(user, "fix.reject", fid, self.board.reject, reason)
+
+    def reopen(self, user, fid):
+        self._require(user, "fix.reject")
+        self._decide(user, "fix.reject", fid, self.board.reopen)
+
+    def _not_queued(self, fid):
+        if fid not in self.fx:
+            raise KeyError(fid)
+        j = self.jobs.by_key("ship:" + pull_request(self.fx[fid])["branch"])
+        if j and j["status"] in ("queued", "retry", "running"):
+            raise ValueError("this fix is being shipped")
 
     def choose_colour(self, user, fid, colour):
         self._require(user, "fix.approve")
-        try:
-            self.board.choose_colour(fid, user, colour)
-        except PermissionError as e:
-            self._refuse(user, "fix.approve", str(e))
+        self._not_queued(fid)
+        self._decide(user, "fix.approve", fid, self.board.choose_colour, colour)
         self.fx[fid] = self.board.fixes[fid]
-        self.audit.record(user, "fix.colour", fid, {"to": colour}, self._who(user))
 
     def assign(self, user, fid, to, due_days=None):
         self._require(user, "ticket.assign")
         if not self.fx[fid]["ticket"]:
             raise ValueError("only tickets are assigned; fixes are approved")
-        self.board.assign(fid, user, to)
-        self.audit.record(user, "ticket.assigned", fid, {"to": to}, self._who(user))
+        if not isinstance(to, str) or not 0 < len(to.strip()) <= 80:
+            raise ValueError("name who it is assigned to")
+        self._decide(user, "ticket.assign", fid, self.board.assign, to.strip())
 
     def ship(self, user, fid):
         self._require(user, "fix.ship")
@@ -246,11 +368,20 @@ class Service:
     def _ship(self, p):
         fid = p["fix"]
         try:
-            res = self.board.ship(fid, p["by"])
-        except ValueError as e:  # the source changed since the audit: retrying will not help
+            pr = self.board.check_ship(fid, p["by"])
+        except (ValueError, PermissionError) as e:  # the source or the approvals changed: retrying will not help
             raise Permanent(str(e))
-        if res["status"] == "already shipped":
-            return res
+        if pr is None:
+            return {"status": "already shipped", "pr": self.board.state[fid]["pr"]}
+        number = self.board.gh.open_pr(pr)["number"]  # no lock is held while GitHub answers
+        with self.change():
+            return self._shipped(p, fid, pr, number)
+
+    def _shipped(self, p, fid, pr, number):
+        res = self.board.commit_ship(fid, p["by"], number)
+        self._save(fid)
+        self._save_site()
+        self.s.put("pull", pr["branch"], dict(pr, number=number))
         now = self.s.clock()
         fx = self.board.fixes[fid]
         self.s.put("shipped", fid, {"id": fid, "title": fx["title"], "by": p["by"], "at": fmt(now), "ts": now, "pr": res["pr"],
@@ -263,7 +394,7 @@ class Service:
 
     # ---------------------------------------------------------------- deadlines
     def check_deadlines(self):
-        d = day(self.s.clock())
+        d = iso(self.s.clock())
         return self.jobs.enqueue("deadline.check", {"day": d}, key=f"deadlines:{d}")
 
     def _deadlines(self, p):
@@ -284,12 +415,15 @@ class Service:
 
     # ---------------------------------------------------------------- the statement
     def current(self):
-        last = (self.s.list("run") or [None])[-1]
+        last = self.s.last("run")
         res = A.run(F.copy(self.web))
         return res, last, Rp.statement(res["conformance"], res["causes"], ())
 
     def statement_ready(self, user):
         self._require(user, "statement.ready")
+        return self._atomic(self._statement_ready, user)
+
+    def _statement_ready(self, user):
         res, last, text = self.current()
         failing = sorted(c["sc"] for c in res["conformance"] if c["status"] != "Supports")
         old = self.s.get("statement", "current")
@@ -299,11 +433,18 @@ class Service:
         self.audit.record(user, "statement.ready", f"statement:v{version}", {"failing": len(failing)}, self._who(user))
         return version
 
-    def sign_statement(self, user):
+    def sign_statement(self, user, version=None):
         self._require(user, "statement.sign")
+        self._atomic(self._sign, user, version)
+
+    def _sign(self, user, version):
         st = self.s.get("statement", "current")
         if not st or st["_status"] != "ready":
             raise ValueError("the accessibility lead hasn't marked the statement ready")
+        if version is not None and version != st["version"]:
+            raise ValueError(f"version {st['version']} is the one to sign; read it first")
+        if sorted(c["sc"] for c in self.current()[0]["conformance"] if c["status"] != "Supports") != st["failing"]:
+            raise ValueError("the site changed since this statement was prepared; it has to be marked ready again")
         st.update(signed_by=user, signed_at=fmt(self.s.clock()))
         self.s.put("statement", "current", {k: v for k, v in st.items() if not k.startswith("_")}, status="signed")
         self.s.put("statement_history", f"v{st['version']}", {"version": st["version"], "signed_at": st["signed_at"], "failing": st["failing"],
@@ -319,6 +460,7 @@ class Service:
         self._require(user, "settings.edit")
         if k not in DEFAULT_SETTINGS:
             raise KeyError(k)
+        check_setting(k, v)
         old = self.s.setting(k)
         self.s.set_setting(k, v)
         self.audit.record(user, "setting.changed", f"setting:{k}", {"from": old, "to": v}, self._who(user))

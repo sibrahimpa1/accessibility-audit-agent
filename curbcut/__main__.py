@@ -47,13 +47,20 @@ def main(argv):
         print("wrote", sitebuild.build())
     elif cmd == "check" and len(argv) > 2:
         from . import rules as R
-        css = "".join(open(f).read() for f in argv[3:])
-        findings, _ = R.check_page("/", open(argv[2]).read(), css)
+        css = "\n".join(open(f, encoding="utf-8").read() for f in argv[3:])
+        findings, _ = R.check_page("/", open(argv[2], encoding="utf-8").read(), css)
         for f in findings:
             print(f"[{f['impact']:8}] WCAG {f['sc']:6} {f['rule']:16} {f['evidence']}")
         sys.exit(1 if any(f["impact"] in ("critical", "serious") for f in findings) else 0)
+    elif cmd == "token" and len(argv) == 3:
+        from .platform.auth import new_token
+        from .service import USERS
+        if argv[2] not in USERS:
+            sys.exit("unknown user; one of " + ", ".join(USERS))
+        token, entry = new_token(argv[2])
+        print(f"token for {argv[2]} (shown once): {token}\nadd to CURBCUT_TOKENS:          {entry}")
     else:
-        print("usage: python -m curbcut [demo|eval|site|check page.html [style.css ...]]")
+        print("usage: python -m curbcut [demo|eval|site|token user|check page.html [style.css ...]]")
         sys.exit(2)
 
 
