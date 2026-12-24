@@ -3,6 +3,7 @@ its exact start tag from the source (so a fix can replace it and a template faul
 on every page it appears), its attributes, its text and its computed colours. Markup is read the way
 a browser reads it: end tags people leave out are implied, and scripts, templates and noscript
 content are not part of the page. web/core.js has the same reader."""
+import functools
 import html as _html
 import re
 from html.entities import name2codepoint
@@ -33,8 +34,14 @@ def unescape(s):
 class Node:
     def __init__(self, tag, attrs, raw, parent, at=0):
         self.tag, self.attrs, self.raw, self.parent, self.at = tag, attrs, raw, parent, at
-        self.children, self.text = [], ""
+        self.children, self._text = [], []
         self.idx = 0
+
+    @property
+    def text(self):
+        if len(self._text) > 1:
+            self._text = ["".join(self._text)]
+        return self._text[0] if self._text else ""
 
     def get(self, k, d=None):
         v = self.attrs.get(k, d)
@@ -100,10 +107,10 @@ def parse(html):
     while i < size:
         lt = html.find("<", i)
         if lt < 0:
-            cur.text += unescape(html[i:])
+            cur._text.append(unescape(html[i:]))
             break
         if lt > i:
-            cur.text += unescape(html[i:lt])
+            cur._text.append(unescape(html[i:lt]))
         i = lt
         if html.startswith("<!--", i):
             if html.startswith(("<!-->", "<!--->"), i):
@@ -137,7 +144,7 @@ def parse(html):
             continue
         m = TAG.match(html, i)
         if not m:
-            cur.text += "<"
+            cur._text.append("<")
             i += 1
             continue
         if html[m.end():m.end() + 1] != ">":
@@ -160,7 +167,7 @@ def parse(html):
         if not foreign and tag in CLOSE:
             m = CLOSE[tag].search(html, i)
             end = m.start() if m else size
-            node.text = unescape(html[i:end]) if tag in RCDATA else html[i:end]
+            node._text = [unescape(html[i:end]) if tag in RCDATA else html[i:end]]
             e = html.find(">", end)
             i = size if e < 0 else e + 1
             continue
@@ -284,11 +291,32 @@ def parse_css(css):
     return rules
 
 
+class Rules(list):
+    """Rules filed by the last part of their selector, so an element is only tested against rules that can match it."""
+
+    def near(self, node):
+        if not hasattr(self, "_filed"):
+            self._filed = {}
+            for i, (sel, props) in enumerate(self):
+                m = SIMPLE.fullmatch(sel.split()[-1]) if sel.split() and ":" not in sel else None
+                if m:
+                    names = [a + b for a, b, _ in PART.findall(m.group(2) or "") if a]
+                    tag = (m.group(1) or "*").lower()
+                    self._filed.setdefault(next((n for n in names if n[0] == "#"), names[0] if names else tag), []).append((i, sel, props))
+        keys = {"*", node.tag, "#" + (node.attrs.get("id") or "")} | {"." + c for c in node.classes()}
+        return [r for k in keys for r in self._filed.get(k, ())]
+
+
+@functools.lru_cache(maxsize=16)
+def _rules(css):
+    return Rules(parse_css(css))
+
+
 def sheet(root, css):
     """The rules that apply to one page: the stylesheet and then the page's own <style> elements."""
     if getattr(root, "_sheet", None) is None or root._sheet[0] != css:
         own = [n.text for n in root.walk() if n.tag == "style" and (n.get("media") or "all").strip().lower() in ("all", "screen", "")]
-        root._sheet = (css, parse_css("\n".join([css] + own)))
+        root._sheet = (css, _rules("\n".join([css] + own)))
     return root._sheet[1]
 
 
@@ -369,7 +397,7 @@ def own_style(node, rules):
 
 def _cascade(node, rules):
     hits = [((props.important if isinstance(props, Props) else False), specificity(sel), i, sel, props)
-            for i, (sel, props) in enumerate(rules) if ":" not in sel and selector_matches(node, sel)]
+            for i, sel, props in (rules if isinstance(rules, Rules) else Rules(rules)).near(node) if selector_matches(node, sel)]
     out = {}
     for _, _, _, sel, props in sorted((h for h in hits if not h[0]), key=lambda h: h[:3]):
         out.update({k: (v, sel) for k, v in props.items()})
@@ -445,15 +473,31 @@ def computed(node, rules):
     return {"color": fg, "background": bg, "size": size, "weight": weight}
 
 
+def _kept(name):
+    """Remembers the answer on each element, so a question about its ancestors is asked once per element."""
+    def wrap(fn):
+        def ask(node, rules):
+            kept = getattr(node, name, None)
+            if kept is None or kept[0] is not rules:
+                kept = (rules, fn(node, rules))
+                setattr(node, name, kept)
+            return kept[1]
+        return ask
+    return wrap
+
+
+@_kept("_shown")
+def _shown(node, rules):
+    """(False when it or an ancestor isn't displayed, the visibility it has or inherits)."""
+    st, over = own_style(node, rules), _shown(node.parent, rules) if node.parent else (True, None)
+    v = st.get("visibility", ("",))[0].strip().lower()
+    return (over[0] and "hidden" not in node.attrs and st.get("display", ("",))[0].strip().lower() != "none",
+            v if v in ("visible", "hidden", "collapse") else over[1])
+
+
 def rendered(node, rules):
-    seen = None
-    for n in [node] + list(node.ancestors()):
-        st = own_style(n, rules)
-        if "hidden" in n.attrs or st.get("display", ("",))[0].strip().lower() == "none":
-            return False
-        if seen is None and st.get("visibility", ("",))[0].strip().lower() in ("visible", "hidden", "collapse"):
-            seen = st["visibility"][0].strip().lower()
-    return seen in (None, "visible")
+    there, seen = _shown(node, rules)
+    return there and seen in (None, "visible")
 
 
 def length(value):
@@ -464,16 +508,14 @@ def length(value):
     return float(m.group(1)) * {"px": 1, "rem": 16, "em": 16, "pt": 4 / 3, None: 1}[m.group(2)]
 
 
+@_kept("_tucked")
 def visually_hidden(node, rules):
     """Text that is only there for screen readers."""
-    for n in [node] + list(node.ancestors()):
-        if {"sr-only", "visually-hidden", "screen-reader-text"} & set(n.classes()):
-            return True
-        st = own_style(n, rules)
-        if st.get("position", ("",))[0].strip().lower() in ("absolute", "fixed") and (
-                "clip" in st or "clip-path" in st or length(st.get("width", ("",))[0]) == 1):
-            return True
-    return False
+    st = own_style(node, rules)
+    return bool({"sr-only", "visually-hidden", "screen-reader-text"} & set(node.classes())
+                or st.get("position", ("",))[0].strip().lower() in ("absolute", "fixed") and (
+                    "clip" in st or "clip-path" in st or length(st.get("width", ("",))[0]) == 1)
+                or node.parent and visually_hidden(node.parent, rules))
 
 
 OFF = re.compile(r"(?:none|0(?:px)?)(?:\s.*)?", re.S)

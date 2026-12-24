@@ -33,7 +33,7 @@
     var d = e.data || {};
     if (d.cc === "marks") { marks = d.marks; path = d.path; draw(); }
     if (d.cc === "hot") {
-      Array.prototype.forEach.call(layer.querySelectorAll(".cc-m"), function (m) { m.classList.toggle("hot", m.dataset.n == d.n); });
+      Array.prototype.forEach.call(layer.querySelectorAll(".cc-m"), function (m) { m.classList.toggle("hot", m.dataset.n == d.n && find(d.n) !== document.documentElement); });
       var el = find(d.n);
       if (d.scroll && el && el.getBoundingClientRect().width) el.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     }

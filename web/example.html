@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<style>
+*, *::before { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: #2b2a27; background: #fffdf8; }
+a { color: inherit; }
+:focus { outline: none; }
+header { display: flex; gap: 24px; align-items: center; padding: 18px 32px; background: #2f4a3c; color: #fff; }
+.brand { font-size: 20px; font-weight: 700; margin-right: auto; }
+main { max-width: 860px; margin: 0 auto; padding: 32px; }
+h1 { font-size: 40px; line-height: 1.15; margin: 0 0 8px; }
+.lead { color: #a39f94; font-size: 18px; }
+.days { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 24px 0; }
+.day { padding: 18px; border: 1px solid #e6e0d2; border-radius: 14px; }
+.day img { display: block; width: 100%; height: 110px; border-radius: 8px; }
+.order { display: inline-block; margin-top: 10px; padding: 8px 14px; border-radius: 99px; background: #e3a93b; color: #fff; font-weight: 600; cursor: pointer; }
+form { display: flex; gap: 8px; }
+input { flex: 1; padding: 10px; border: 1px solid #8f8a7d; border-radius: 8px; font-size: 16px; }
+.send { padding: 10px 18px; border: 0; border-radius: 8px; background: #2f4a3c; color: #fff; }
+.close { width: 18px; height: 18px; padding: 0; border: 0; }
+footer { padding: 24px 32px; background: #f1ecdf; color: #98917f; font-size: 14px; }
+</style>
+</head>
+<body>
+<header><span class="brand">Fern Street Bakery</span><a href="/menu">Menu</a><a href="/visit">Visit</a></header>
+<main>
+<h1>This week's bread</h1>
+<p class="lead">Order by eight in the evening, collect from seven the next morning.</p>
+<div class="days">
+<div class="day"><img src="/rye.jpg" alt="Photo of a dark rye loaf, sliced"><h3>Rye</h3><p>Tuesday and Friday</p><div class="order" onclick="order('rye')">Order rye</div></div>
+<div class="day"><img src="/IMG_0412.jpg"><h3>Focaccia</h3><p>Wednesday</p><div class="order" onclick="order('focaccia')">Order focaccia</div></div>
+<div class="day"><img src="/country.jpg" alt="A round country loaf with a floured crust"><h3>Country</h3><p>Every day</p><div class="order" onclick="order('country')">Order country</div></div>
+</div>
+<h2>Know when we bake</h2>
+<form><input type="email" name="email" placeholder="Your email"><button class="send" type="submit">Tell me</button><button class="close" type="button" aria-label="Close">×</button></form>
+</main>
+<footer>12 Fern Street. <a href="/allergens">Read more</a></footer>
+</body>
+</html>

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from curbcut import audit, dom, exceptions as X, fixes as F, focus, gate, plan, report, sitebuild, site as S
+from curbcut import audit, check, dom, exceptions as X, fixes as F, focus, gate, plan, report, sitebuild, site as S
 from curbcut import rules as R
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -94,6 +94,17 @@ def test_both_read_broken_markup_the_same_way():
     for w, g in zip(webs, js([{"kind": "audit", "web": w} for w in webs])):
         want = py_audit(w)
         assert {k: g.get(k) for k in want} == want, (w["pages"]["/x"], g.get("stack"))
+
+
+def test_checking_a_page_from_outside_matches():
+    rnd = random.Random(5)
+    pages = [((ROOT / "web" / "example.html").read_text(encoding="utf-8"), "")] + [(p, S.CSS) for p in S.PAGES.values()]
+    pages += [("x" + "".join(rnd.choice(BITS) for _ in range(rnd.randint(5, 40))), SHEET) for _ in range(60)]
+    for (html, css), got in zip(pages, js([{"kind": "check", "html": h, "css": c} for h, c in pages])):
+        r = check.check(html, css)
+        assert got.get("fixed") == plain(r["fixed"]), got.get("stack")
+        assert (got["score"], got["people"], got["sr"]) == (r["score"], r["people"], plain(r["screen_reader"]))
+        assert r["fixed"]["left"] + len(r["fixed"]["changes"]) <= sum(c["count"] for c in r["causes"])
 
 
 def test_applying_fixes_matches():

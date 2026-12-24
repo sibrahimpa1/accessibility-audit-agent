@@ -127,25 +127,62 @@ def steps_worse(before, after):
             for b, a in zip(before, after) for who in b["people"] if rank[a["people"][who]["status"]] != rank[b["people"][who]["status"]]]
 
 
+COLOR = re.compile(r"(?<![\w-])color\s*:\s*[^;}!]*[^;}!\s]", re.I)
+OUTLINE = re.compile(r"(?<![\w-])outline(?:-style|-width)?\s*:[^;}]*;?\s*", re.I)
+
+
+def _block(web, path, sel, prop):
+    """(file, source) of the stylesheet block that decides `prop` for a selector: the site's or the page's own."""
+    own = "\n".join(n.text for n in dom.parse(web["pages"][path]).walk() if n.tag == "style")
+    for file, css in ((path, own), ("css", web["css"])):
+        found = dom.locate(css, sel, prop)
+        if found:
+            return file, found
+    return None, None
+
+
 def suggestion(item, f, web):
     """A change to one file that clears this item, or None. The caller proves it."""
-    if item["rule"] == "color-contrast" and f.get("css"):
-        m = re.search(re.escape(f["css"]) + r"\{[^}]*\}", web["css"])
-        if not m or not re.search(r"(?<![\w-])color:\s*" + re.escape(f["fg"]), m.group(0), re.I):
-            return None
+    rule, snippet, path = item["rule"], f["snippet"], f["path"]
+    edit = lambda file, before, after, text: {"file": file, "before": before, "after": after, "text": text}  # noqa: E731
+    into = lambda attr: re.sub(r"^<[^\s/>]+", lambda m: m.group(0) + " " + attr, snippet)  # noqa: E731
+    if rule == "color-contrast" and f.get("css"):
         to = dom.nearest_passing(f["fg"], f["bg"], f["need"])
         if not to:
             return None
-        after = re.sub(r"(?<![\w-])color:\s*" + re.escape(f["fg"]), "color:" + to, m.group(0), count=1, flags=re.I)
-        return {"file": "css", "before": m.group(0), "after": after, "text": f"Use {to}, the closest colour that reaches {f['need']:g}:1"}
-    if item["rule"] == "keyboard":
-        src = web["pages"][f["path"]]
-        m = re.search(re.escape(f["snippet"]) + r"([^<]*)</(\w+)>", src)
+        file, block = (path, snippet) if f["css"] == "style attribute" else _block(web, path, f["css"], "color")
+        if not block or not COLOR.search(block):
+            return None
+        return edit(file, block, COLOR.sub("color:" + to, block), f"Use {to}, the closest colour that reaches {f['need']:g}:1")
+    if rule == "keyboard":
+        m = re.search(re.escape(snippet) + r"([^<]*)</(div|span|a|p)>", web["pages"][path])
         if not m:
             return None
-        tag = "button type=\"button\" "
-        after = re.sub(r"^<\w+\s*", "<" + tag, f["snippet"]).rstrip() + m.group(1) + "</button>"
-        return {"file": f["path"], "before": m.group(0), "after": after, "text": "Make it a button"}
+        after = re.sub(r"^<\w+\s*", "<button type=\"button\" ", snippet).rstrip() + m.group(1) + "</button>"
+        return edit(path, m.group(0), after, "Make it a button")
+    if rule == "focus-visible":
+        file, block = _block(web, path, f["css"], "outline(?:-style|-width)?")
+        return edit(file, block, OUTLINE.sub("", block), "Give the focus ring back") if block else None
+    if rule == "target-size":
+        file, block = _block(web, path, f["css"], "(?:min-)?(?:width|height)")
+        return edit(file, block, re.sub(r"[;\s]*\}$", ";min-width:24px;min-height:24px}", block), "Make it at least 24 by 24 px") if block else None
+    if rule == "meta-viewport":
+        after = re.sub(r"\s*[,;]?\s*(?:maximum-scale|user-scalable)\s*=\s*[\w.]+", "", snippet, flags=re.I)
+        return edit(path, snippet, re.sub(r"(content\s*=\s*[\"']?)\s*[,;]\s*", r"\1", after, flags=re.I), "Let people zoom")
+    if rule == "label":
+        m = re.search(r"placeholder=\"([^\"]*[^\"\s][^\"]*)\"", snippet, re.I)
+        return edit(path, snippet, into(f'aria-label="{m.group(1)}"'), "Use the placeholder as its name too") if m else None
+    if rule == "image-alt":
+        m = re.search(r"\salt=\"\s*(?:image|picture|photo) of\s+([^\"]+)\"", snippet, re.I)
+        return edit(path, snippet, snippet[:m.start()] + f' alt="{m.group(1)[0].upper() + m.group(1)[1:]}"' + snippet[m.end():], "Say what it shows, not that it is an image") if m else None
+    if rule == "document-title":
+        root = dom.parse(web["pages"][path])
+        h1, head = (next((n for n in root.walk() if n.tag == t), None) for t in ("h1", "head"))
+        name = h1.all_text() if h1 else ""
+        if not name or not head or any(n.tag == "title" for n in head.walk()):
+            return None
+        name = name.replace("&", "&amp;").replace("<", "&lt;")
+        return edit(path, head.raw, f"{head.raw}<title>{name}</title>", "Use the main heading as the title")
     return None
 
 
@@ -159,13 +196,18 @@ def focus_suggestion(path, change, root, web):
 
 def proved(fix, web, before, after_n):
     """A suggestion is only offered when a re-audit of the patched head has fewer findings and no new ones."""
+    return after_fix(fix, web, before, after_n) is not None
+
+
+def after_fix(fix, web, before, after_n):
+    """(the site with the change, its findings) when the audit proves the change, else None."""
     try:
         patched = head_of(web, [fix])
     except ValueError:
-        return False
+        return None
     fs, _ = A.run_site(patched)
     new, worse, _, _ = match(before, fs)
-    return not new and not worse and len(fs) <= after_n
+    return (patched, fs) if not new and not worse and len(fs) <= after_n else None
 
 
 def evaluate(web, edits, policy=None, contracts=None, covered=()):

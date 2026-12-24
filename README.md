@@ -13,6 +13,7 @@ The demo audits a made-up ferry company. Everything in it is live: approve, ship
 - **Journey.** Six groups of people, four booking steps, and where each group is stopped.
 - **Release plan.** Set the hours you have and get the fixes that let the most groups through, in order, with the hour each group gets through and what the next one costs.
 - **Pages.** The audited page itself through four lenses: barriers, what a screen reader says, the path of the Tab key, and low vision. The lead can set the order Tab should follow.
+- **Your page.** Paste any page's HTML and CSS, or choose the files, and see it through the same lenses, group by group. Every fix offered is proved by auditing the page with it, and you can download a copy with all of them applied. What code can't know, such as what a photo shows, is left for a person. Nothing is uploaded, and nothing on the page runs or loads.
 - **Fixes.** One fix per root cause, with the change, colour options that pass, and approvals. Words such as alt text start as drafts; code checks them against the facts and refuses drafts that fail.
 - **Pull request gate.** Main and the pull request are both audited. Old barriers don't count, even when their markup was edited; new or worse ones block by policy, and so does a broken focus order. A change is only offered when an audit proves it.
 - **Exceptions.** Ground (European Accessibility Act), alternative and end date, checked by rule and decided by the client. An exception never counts as conformance.
@@ -22,6 +23,8 @@ The demo audits a made-up ferry company. Everything in it is live: approve, ship
 |---|---|
 | ![Barriers marked on the booking page](docs/screenshots/pages.png) | ![A contrast fix with its colour options](docs/screenshots/fixes.png) |
 | ![A pull request blocked by the gate](docs/screenshots/gate.png) | ![Conformance by criterion](docs/screenshots/report.png) |
+
+![A pasted page with its proved fixes](docs/screenshots/your-page.png)
 
 ## Run it
 
@@ -60,6 +63,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8010/api/plan?hours=12
 | `POST /api/tickets/{id}/assign`, `/api/statement/ready` | accessibility lead |
 | `POST /api/statement/sign` | client |
 | `GET /api/plan`, `/api/pulls`, `/api/focus`, `/api/exceptions`, `/api/report.{json,csv,html}` | everyone |
+| `POST /api/check` | everyone; audits one page and returns it with every proved fix, and stores nothing |
 | `POST /api/pulls` | front-end lead, accessibility lead, brand owner |
 | `POST /api/pulls/{n}/merge` | front-end lead, only when the gate passes |
 | `PUT /api/focus`, `/api/gate/policy`, `/api/criteria/{sc}`, `POST /api/exceptions` | accessibility lead |
@@ -80,6 +84,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8010/api/plan?hours=12
 | Fixes, drafts and their proof | `curbcut/fixes.py`, `curbcut/live.py` |
 | Release plan | `curbcut/plan.py` |
 | Gate and focus order | `curbcut/gate.py`, `curbcut/focus.py` |
+| One page from outside | `curbcut/check.py` |
 | Exceptions, report, statement | `curbcut/exceptions.py`, `curbcut/report.py` |
 | Approvals, service, API | `curbcut/review.py`, `curbcut/service.py`, `curbcut/api.py` |
 | The same engine in the browser | `web/core.js` |
@@ -92,7 +97,9 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8010/api/plan?hours=12
 
 ## Limits
 
-- The rules read HTML and CSS without a browser: no scripts, no media queries, no `:hover`, no text over images. A production audit would feed findings from a real browser into the same flow.
+- The rules read HTML and CSS without a browser: no scripts, no media queries, no `:hover`, no text over images. A page built by JavaScript has to be saved as rendered HTML first. Rules inside a media query are skipped, so a page is judged by its base styles. Text over an image is not judged for contrast. A production audit would feed findings from a real browser into the same flow.
+- A page to check can have up to 400,000 characters and 5,000 elements. On a heavy page the fixed copy stops after a set number of audits, so some provable fixes may be missing from it.
+- A fixed copy clears what the rules can see, not everything in WCAG. Read the changes before you publish it.
 - Automated checks cover part of WCAG. The report says which criteria a person still has to test.
 - GitHub, Jira, Slack, email and the CMS are simulated here. A live client is one `call(op, ...)` method for each.
 - Exceptions are checked against rules, not judged. The legal assessment stays with the organisation.

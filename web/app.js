@@ -13,9 +13,11 @@
   const SETTINGS = { evals: "Evals", jobs: "Jobs", roles: "Roles", integrations: "Integrations", audit: "Audit log", logs: "Logs" };
   const SEE = { mild: "Blurred", faded: "Faded", zoom: "Zoomed 200%" };
 
+  const OWN = B.core.OWN, OWNKEY = "curbcut-own-page"; // a page someone pasted: kept in this tab only
   let stored = null; try { stored = localStorage.getItem(KEY); } catch (e) { /* storage is off */ }
   let S = (stored && B.load(stored)) || B.fresh();
-  const undo = [], ui = { when: "now", fixes: "open", group: "", criteria: "all", see: "mild", pick: {}, exc: null, open: null, edit: null, errors: [], draft: {}, log: "" };
+  const undo = [], ui = { when: "now", fixes: "open", group: "", criteria: "all", see: "mild", pick: {}, exc: null, open: null, edit: null, errors: [], draft: {}, log: "", own: null, paste: null };
+  try { const x = JSON.parse(sessionStorage.getItem(OWNKEY)); if (x && typeof x.html === "string" && typeof x.css === "string") ui.own = { html: x.html, css: x.css }; } catch (e) { /* nothing kept */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage is off */ } };
   const role = () => B.role(S), plural = (n, w) => `${n} ${w}${n === 1 ? "" : /[xsh]$/.test(w) ? "es" : "s"}`, name = id => (D.team[id] || {}).name || id;
   const day = iso => { const [y, m, d] = iso.split("-"); return `${+d} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]}${y === D.today.slice(0, 4) ? "" : " " + y}`; };
@@ -30,7 +32,7 @@
     const lens = v === "lens" || v === "pages";
     if (lens) {
       const mode = a === "after" || LENS[a] ? a : "barriers", path = "/" + parts.slice(2).join("/");
-      return { v: "pages", mode: mode === "after" ? "barriers" : mode, after: mode === "after", path: D.web.pages[path] ? path : "/" };
+      return { v: "pages", mode: mode === "after" ? "barriers" : mode, after: mode === "after", own: path === OWN, path: path === OWN || Object.prototype.hasOwnProperty.call(D.web.pages, path) ? path : "/" };
     }
     if (v === "fixes" || v === "queue" || v === "barriers") return { v: "fixes", id: B.fixById[a] ? a : null };
     if (v === "gate") return { v, id: B.pullBy[a] ? +a : D.pulls[0].number, picked: !!B.pullBy[a] };
@@ -110,7 +112,7 @@
     };
     const blocks = v.causes.filter(c => c.impact === "critical").length, my = D.fixes.filter(f => B.mine(S, f)), dueOn = my.map(f => B.view(S).causes.find(c => (B.fixFor(S, B.core.causeKey(c)) || {}).id === f.id)).filter(Boolean).map(c => B.due(S, c)).sort()[0];
     const gain = after.score - v.score;
-    return head("Booking journey", `${esc(T.brand)}, ${plural(B.PATHS.length, "page")}`, seg("when", { audit: "4 Dec audit", now: "Now", release: "After release" }, ui.when, "Which version of the site")) +
+    return head("Booking journey", `${esc(T.brand)}, ${plural(B.PATHS.length, "page")}`, seg("when", { audit: "4 Dec audit", now: "Now", release: "After release" }, ui.when, "Which version of the site") + `<a class="btn" href="${lensHash("barriers", OWN)}">${ico("upload")}Check your page</a>`) +
       `<div class="grid g4" data-part="kpis">${kpi("Groups who can book", `${GROUPS.length - stopped(v)}<small>of ${GROUPS.length}</small>`, stopped(v) ? `${stopped(v)} stopped` : "Everyone", stopped(v) ? "bad" : "good", "var(--good)")}${kpi("Score", v.score, gain > 0 ? `+${gain} after release` : "", "good")}${kpi("Open barriers", v.causes.length, blocks ? `${blocks} ${blocks === 1 ? "blocks" : "block"} people` : "", "bad", "var(--bad)")}${kpi("Waiting for you", my.length, dueOn ? `Due ${day(dueOn)}` : "", "warn", "var(--hard)")}</div>
       <div class="grid side even"><section class="card route" aria-label="Journey by people"><table><thead><tr><td></td>${done.map(s => `<th scope="col"><a href="${lensHash("barriers", s.path)}">${thumb(v.web, s.path)}<span>${esc(s.label)}</span></a></th>`).join("")}<td></td></tr></thead><tbody data-part="rows">${GROUPS.map(row).join("")}</tbody></table></section>
       <div class="stack two">${hero(p, after)}${needs()}</div></div>
@@ -185,13 +187,38 @@
     acts.push(`<a class="btn" href="#fixes/${f.id}">Open fix</a>`);
     return `<div class="fix"><div class="top"><b>${esc(titleOf(f))}</b></div><div class="badges">${state(f)}${badge("", `${S.fx[f.id].hours} h`, "clock")}</div>${ops.slice(0, 1).map(o => `<div class="change">${diff(o[o.length - 2], o[o.length - 1])}</div>`).join("")}<div class="acts">${acts.join("")}</div></div>`;
   }
+  /* The pasted page, audited once, and its fixed copy, made when it is first asked for. */
+  function mine(after) {
+    const o = ui.own, look = web => { const [findings, roots] = B.core.runSite(web); return { web, findings, roots, score: B.core.score(findings), people: B.core.groupsOf(findings) }; };
+    if (!o.now) o.now = look(B.core.ownPage(o.html, o.css));
+    if (!o.fixed) { o.fixed = B.core.fixedCopy(o.now.web); o.after = look({ pages: { [OWN]: o.fixed.html }, css: o.fixed.css }); }
+    return after ? o.after : o.now;
+  }
+  const viewOf = r => r.own ? mine(r.after) : r.after ? B.allFixed(S) : B.view(S);
+  function offerCard(g) {
+    const o = ui.own.offers = ui.own.offers || {}; if (!(g.k in o)) o[g.k] = B.core.offer(g.f, ui.own.now.web, ui.own.now.findings);
+    const x = o[g.k]; return x ? `<div class="fix"><div class="top"><b>${esc(x.text)}</b></div><div class="change">${diff(x.before, x.after)}</div></div>` : `<div class="badges">${badge("warn", "Needs a person", "user-check")}</div>`;
+  }
+  function ownForm() {
+    const d = ui.paste || ui.own || { html: "", css: "" };
+    return `${head("Check your page", "It stays in this browser.", ui.own ? btn("own-back", "Back to the results", "", "", "arrow-left") : "")}<nav class="strip" aria-label="Pages">${stripLinks({ mode: "barriers", path: OWN, own: true })}</nav>
+      <form class="card own" data-form="own" id="own"><label class="field"><span>HTML</span><textarea class="src" id="own-html" rows="14" spellcheck="false" autocapitalize="off" placeholder="&lt;!doctype html&gt;">${esc(d.html)}</textarea></label>
+      <label class="field"><span>Stylesheet</span><textarea class="src" id="own-css" rows="14" spellcheck="false" autocapitalize="off" placeholder="body { }">${esc(d.css)}</textarea></label>
+      <div class="acts full">${`<button class="btn primary" type="submit">${ico("scan-search")}Check</button>`}<label class="btn file-pick">${ico("upload")}Choose files<input type="file" id="own-files" accept=".html,.htm,.css,text/html,text/css" multiple></label>${btn("own-example", "Use an example", "", "", "file-code-2")}</div></form>`;
+  }
+  /* Who the pasted page works for, before and after the proved fixes. */
+  function ownBar(r) {
+    const v = viewOf(r), f = ui.own.fixed;
+    return `<div class="own-score"><b>${v.score}</b><span>${r.after ? `was ${ui.own.now.score}` : f.changes.length ? `${f.score} when fixed` : "Score"}</span></div><ul class="own-who">${GROUPS.map(g => `<li>${tile(PICTURE[g], v.people[g])}<span>${esc(PEOPLE[g])}<small>${WORD[v.people[g]]}</small></span></li>`).join("")}</ul>
+      <div class="acts">${f.changes.length ? btn("own-save", `Download with ${plural(f.changes.length, "fix")}`, "", true, "download") : ""}${btn("own-edit", "Change", "", "", "pen-line")}</div>`;
+  }
   function pageParts(r) {
-    const v = r.after ? B.allFixed(S) : B.view(S), fs = v.findings.filter(f => f.path === r.path), root = v.roots[r.path], groups = groupsOn(v, r.path);
+    const v = viewOf(r), fs = v.findings.filter(f => f.path === r.path), root = v.roots[r.path], groups = groupsOn(v, r.path);
     let marks = [], side = "", path = false, hotNode = null;
     const rows = list => {
       if (!list.length) return empty("circle-check", "No barriers found.");
       const want = ui.pick[r.path], on = want === "" ? null : (list.find(g => g.k === want) || list[0]); if (on) hotNode = on.nodes[0];
-      return `<ol>${list.map(g => { const fx = B.fixFor(S, g.k), no = groups.indexOf(g) + 1, rule = T.rules[g.f.rule], is = g === on; return `<li class="issue ${is ? "on" : ""}"><button data-act="pick" data-n="${g.nodes[0]}" data-k="${esc(g.k)}" aria-expanded="${is}"><span class="pin ${CLS[g.f.impact]}">${no}</span><span>${esc(rule[3])}<small>${IMPACT[g.f.impact]}, WCAG ${rule[0]}${g.nodes.length > 1 ? `, ${g.nodes.length} places` : ""}</small></span>${ico("chevron-down")}</button>${is ? `<div class="more"><p>${esc(g.f.evidence)}</p>${folk(rule[5])}${fx && !r.after ? fixCard(fx) : ""}</div>` : ""}</li>`; }).join("")}</ol>`;
+      return `<ol>${list.map(g => { const fx = r.own ? null : B.fixFor(S, g.k), no = groups.indexOf(g) + 1, rule = T.rules[g.f.rule], is = g === on; return `<li class="issue ${is ? "on" : ""}"><button data-act="pick" data-n="${g.nodes[0]}" data-k="${esc(g.k)}" aria-expanded="${is}"><span class="pin ${CLS[g.f.impact]}">${no}</span><span>${esc(rule[3])}<small>${IMPACT[g.f.impact]}, WCAG ${rule[0]}${g.nodes.length > 1 ? `, ${g.nodes.length} places` : ""}</small></span>${ico("chevron-down")}</button>${is ? `<div class="more"><p>${esc(g.f.evidence)}</p>${folk(rule[5])}${r.after ? "" : r.own ? offerCard(g) : fx ? fixCard(fx) : ""}</div>` : ""}</li>`; }).join("")}</ol>`;
     };
     const pins = list => list.forEach(g => g.nodes.forEach((n, i) => {
       const same = marks.find(m => m.n === n), no = i ? null : String(groups.indexOf(g) + 1);
@@ -221,25 +248,45 @@
     return { v, marks, side, path, bar, hot: hotNode };
   }
   let sent = null;
+  function stripLinks(r) {
+    const now = r.after && !r.own ? B.allFixed(S) : B.view(S);
+    return `<a class="add" href="${lensHash(r.mode, OWN)}" ${r.own ? 'aria-current="page"' : ""}>${ico("upload")}Your page</a>` + B.PATHS.map(x => { const list = groupsOn(now, x), bad = list.some(g => g.f.impact === "critical"); return `<a href="${lensHash(r.after ? "after" : r.mode, x)}" ${x === r.path ? 'aria-current="page"' : ""}>${esc(title(x))}${list.length ? badge(bad ? "bad" : "warn", list.length) : badge("good", "", "check")}</a>`; }).join("");
+  }
   function pagesView(r) {
-    const p = pageParts(r), key = JSON.stringify([r.path, r.after, S.ops, r.after ? S.fx : 0]), old = $("#lens"), now = r.after ? p.v : B.view(S);
-    const nav = B.PATHS.map(x => { const list = groupsOn(now, x), bad = list.some(g => g.f.impact === "critical"); return `<a href="${lensHash(r.after ? "after" : r.mode, x)}" ${x === r.path ? 'aria-current="page"' : ""}>${esc(title(x))}${list.length ? badge(bad ? "bad" : "warn", list.length) : badge("good", "", "check")}</a>`; }).join("");
-    const top = `<div><h1>${esc(title(r.path))}</h1></div>${seg("lens", LENS, r.mode, "Lens", LENSICON)}<label class="switch"><input type="checkbox" id="after" ${r.after ? "checked" : ""}>All fixes applied</label>`;
+    if (r.own && (!ui.own || ui.paste)) { sent = null; $("#view").innerHTML = ownForm(); return; }
+    let p; try { p = pageParts(r); } catch (e) { if (!r.own) throw e; ui.paste = { html: ui.own.html, css: ui.own.css }; ui.own = null; sent = null; $("#view").innerHTML = ownForm(); toast(e.message); return; }
+    if (r.own && !ui.own.id) ui.own.id = ++pagesView.n;
+    const key = JSON.stringify(r.own ? [OWN, r.after, ui.own.id] : [r.path, r.after, S.ops, r.after ? S.fx : 0]), old = $("#lens"), nav = stripLinks(r);
+    const top = `<div><h1>${esc(title(r.path))}</h1></div>${seg("lens", LENS, r.mode, "Lens", LENSICON)}<label class="switch"><input type="checkbox" id="after" ${r.after ? "checked" : ""}>${r.own ? "Fixes applied" : "All fixes applied"}</label>`;
     const panel = `<div class="card-head">${p.bar}</div><div class="body">${p.side}</div>${p.foot ? `<div class="foot">${p.foot}</div>` : ""}`;
     sent = p;
-    if (old && old.dataset.key === key) { const y = $("#lens-side .body").scrollTop; $("#lens-top").innerHTML = top; $("#lens-nav").innerHTML = nav; $("#lens-side").innerHTML = panel; $("#lens-side .body").scrollTop = y; send(); }
-    else { $("#view").innerHTML = `<div class="lens" id="lens"><div class="head" id="lens-top">${top}</div><nav class="strip" id="lens-nav" aria-label="Pages">${nav}</nav><div class="card flush screen"><div class="chrome"><span class="lights"><i></i><i></i><i></i></span><span class="address">${esc(T.domain + (r.path === "/" ? "" : r.path))}</span></div><div class="view"><iframe id="frame" title="${esc(title(r.path))}, as audited" sandbox="allow-scripts"></iframe></div></div><section class="card flush panel" id="lens-side" aria-label="Findings">${panel}</section></div>`;
-      $("#lens").dataset.key = key; $("#frame").srcdoc = doc(p.v.web, r.path, true); const cur = $("#lens-nav [aria-current]"); if (cur.offsetLeft + cur.offsetWidth > $("#lens-nav").offsetLeft + $("#lens-nav").clientWidth) $("#lens-nav").scrollLeft = cur.offsetLeft - 40; }
+    if (old && old.dataset.key === key) { const y = $("#lens-side .body").scrollTop; $("#lens-top").innerHTML = top; $("#lens-nav").innerHTML = nav; if (r.own) $("#own-bar").innerHTML = ownBar(r); $("#lens-side").innerHTML = panel; $("#lens-side .body").scrollTop = y; send(); }
+    else { $("#view").innerHTML = `<div class="lens ${r.own ? "mine" : ""}" id="lens"><div class="head" id="lens-top">${top}</div><nav class="strip" id="lens-nav" aria-label="Pages">${nav}</nav>${r.own ? `<section class="card own-bar" id="own-bar" aria-label="Your page by people">${ownBar(r)}</section>` : ""}<div class="card flush screen"><div class="chrome"><span class="lights"><i></i><i></i><i></i></span><span class="address">${r.own ? "your-page.html" : esc(T.domain + (r.path === "/" ? "" : r.path))}</span></div><div class="view"><iframe id="frame" title="${esc(title(r.path))}, as audited" sandbox="allow-scripts"></iframe></div></div><section class="card flush panel" id="lens-side" aria-label="Findings">${panel}</section></div>`;
+      $("#lens").dataset.key = key; $("#frame").srcdoc = r.own ? B.core.framed(p.v.web.pages[OWN], p.v.web.css, FRAME, D.frame) : doc(p.v.web, r.path, true); const cur = $("#lens-nav [aria-current]"); if (cur.offsetLeft + cur.offsetWidth > $("#lens-nav").offsetLeft + $("#lens-nav").clientWidth) $("#lens-nav").scrollLeft = cur.offsetLeft - 40; }
     $(".screen").className = "card flush screen " + (r.mode === "lowvision" ? ui.see : "");
+  }
+  pagesView.n = 0;
+  function checkOwn(html, css) {
+    try { B.core.ownPage(html, css); } catch (e) { return toast(e.message); }
+    ui.own = { html, css }; ui.paste = null; delete ui.pick[OWN]; try { sessionStorage.setItem(OWNKEY, JSON.stringify(ui.own)); } catch (e) { /* too large to keep, or storage is off */ }
+    toast(""); if (route().after) location.hash = lensHash("barriers", OWN); else draw(); window.scrollTo(0, 0); $("#view").focus({ preventScroll: true });
+  }
+  async function ownFiles(list) {
+    const files = Array.from(list).filter(f => /\.(html?|css)$/i.test(f.name)), read = async re => (await Promise.all(files.filter(f => re.test(f.name)).map(f => f.text()))).join("\n");
+    if (!files.length) return toast("Choose an HTML file, and its CSS if it has one.");
+    if (files.reduce((a, f) => a + f.size, 0) > 2e6) return toast("Up to 400,000 characters at a time.");
+    if (files.filter(f => /html?$/i.test(f.name)).length > 1) return toast("One HTML file at a time.");
+    const html = await read(/\.html?$/i), css = await read(/\.css$/i), d = ui.paste || ui.own || { html: "", css: "" };
+    ui.paste = { html: html || d.html, css: css || (html ? "" : d.css) }; if (route().own) draw();
   }
   const hot = (n, scroll) => { const f = $("#frame"); if (f) f.contentWindow.postMessage({ cc: "hot", n: +n, scroll }, "*"); };
   const send = () => { const f = $("#frame"); if (f && sent && f.contentWindow) { f.contentWindow.postMessage({ cc: "marks", marks: sent.marks, path: sent.path }, "*"); if (sent.hot != null) hot(sent.hot, false); } };
   addEventListener("message", e => {
     const f = $("#frame"), d = e.data || {}; if (!f || e.source !== f.contentWindow) return;
     if (d.cc === "ready") send();
-    if (d.cc === "nav" && typeof d.href === "string") { const r = route(); if (Object.prototype.hasOwnProperty.call(D.web.pages, d.href)) location.hash = lensHash(r.after ? "after" : r.mode, d.href); }
+    if (d.cc === "nav" && typeof d.href === "string") { const r = route(); if (!r.own && Object.prototype.hasOwnProperty.call(D.web.pages, d.href)) location.hash = lensHash(r.after ? "after" : r.mode, d.href); }
     if (d.cc === "pick") {
-      const r = route(), g = groupsOn(r.after ? B.allFixed(S) : B.view(S), r.path).find(x => x.nodes.includes(Number(d.n)));
+      const r = route(), g = groupsOn(viewOf(r), r.path).find(x => x.nodes.includes(Number(d.n)));
       if (g && ["barriers", "lowvision"].includes(r.mode)) { ui.pick[r.path] = g.k; draw(); } hot(d.n, false);
       const el = g && $(`#lens-side [data-k="${CSS.escape(g.k)}"]`) || $(`#lens-side [data-act="hot"][data-n="${Number(d.n)}"]`); if (el) { el.focus({ preventScroll: true }); (el.closest(".issue") || el).scrollIntoView({ block: "nearest" }); }
     }
@@ -414,6 +461,8 @@
     when(b) { ui.when = b.dataset.v; draw(); }, cell: b => openCell(b.dataset.g, b.dataset.p), close: () => $("#sheet").close(), many: b => run("many", b.dataset.what, b.dataset.ids.split(",")),
     lens(b) { const r = route(); ui.edit = null; stopTalking(); location.hash = lensHash(b.dataset.v, r.path); }, see(b) { ui.see = b.dataset.v; draw(); }, hot: b => hot(b.dataset.n, true), speak,
     pick(b) { const r = route(), shut = b.getAttribute("aria-expanded") === "true"; ui.pick[r.path] = shut ? "" : b.dataset.k; draw(); if (!shut) hot(b.dataset.n, true); },
+    "own-example"() { ui.paste = { html: D.example, css: "" }; checkOwn(D.example, ""); }, "own-edit"() { ui.paste = { html: ui.own.html, css: ui.own.css }; stopTalking(); draw(); }, "own-back"() { ui.paste = null; draw(); },
+    "own-save"() { const f = ui.own.fixed; download("your-page-fixed.html", "text/html", f.html); if (f.css !== ui.own.css) setTimeout(() => download("your-page-fixed.css", "text/css", f.css), 400); },
     "open-mine"() { ui.fixes = "mine"; location.hash = "#fixes"; },
     "order-edit"() { const r = route(); ui.edit = { path: r.path, list: S.orders[r.path].slice() }; draw(); }, "order-cancel"() { ui.edit = null; draw(); },
     move(b) { const l = ui.edit.list, i = +b.dataset.i, j = i + +b.dataset.d; [l[i], l[j]] = [l[j], l[i]]; draw(); const el = $(`#${b.dataset.d < 0 ? "up" : "dn"}-${j}`); if (el) (el.disabled ? $(`#${b.dataset.d < 0 ? "dn" : "up"}-${j}`) : el).focus(); },
@@ -435,12 +484,14 @@
   });
   document.addEventListener("submit", e => {
     const f = e.target; e.preventDefault();
+    if (f.dataset.form === "own") checkOwn($("#own-html").value, $("#own-css").value);
     if (f.dataset.form === "reject") { const id = f.dataset.id; if (run("reject", id, $("#reason").value)) { ui.open = null; draw(); } }
     if (f.dataset.form === "test") { const a = [f.dataset.sc, $("#m-result").value, $("#m-note").value]; if (run("record", ...a)) { $("#sheet").close(); } }
     if (f.dataset.form === "exception") { readDraft(); const c = B.view(S).causes.find(x => B.core.causeKey(x) === ui.exc); if (run("propose", ui.draft, c)) { ui.exc = null; ui.errors = []; draw(); } }
   });
   document.addEventListener("change", e => {
     const t = e.target, r = route();
+    if (t.id === "own-files") { ownFiles(t.files); t.value = ""; return; }
     if (t.id === "after") location.hash = lensHash(t.checked ? "after" : r.mode, r.path);
     if (t.id === "group") { ui.group = t.value; draw(); }
     if (t.id === "est") run("hours", t.dataset.id, t.value); if (t.id === "assign" && t.value) run("assign", t.dataset.id, t.value); if (t.id === "colour") run("colour", t.dataset.id, t.value);
@@ -450,12 +501,15 @@
   });
   document.addEventListener("input", e => {
     const t = e.target;
+    if (t.id === "own-html" || t.id === "own-css") ui.paste = { html: $("#own-html").value, css: $("#own-css").value };
     if (t.id === "hrs") { S = B.act(S, "planner", +t.value, S.plan.must)[0]; save(); replan(); }
     if (t.id === "find") { ui.log = t.value; draw(); }
     if (t.id.startsWith("code-")) { clearTimeout(on.t); on.t = setTimeout(() => { // audit what is typed, and leave the field alone
       const edits = JSON.parse(JSON.stringify(S.pulls[t.dataset.n].edits)); edits[t.dataset.i].after = t.value;
       try { const next = B.act(S, "edits", +t.dataset.n, edits)[0]; undo.push(JSON.stringify(S)); S = next; save(); $("#verdict").innerHTML = gateResult(+t.dataset.n); const d = $$(".diff")[t.dataset.i]; d.outerHTML = diff(edits[t.dataset.i].before, t.value); chrome(route()); } catch (x) { toast(x.message); } }, 250); }
   });
+  document.addEventListener("dragover", e => { if (route().own && e.dataTransfer.types.includes("Files")) e.preventDefault(); });
+  document.addEventListener("drop", e => { if (route().own && e.dataTransfer.files.length) { e.preventDefault(); ownFiles(e.dataTransfer.files); } });
   document.addEventListener("keydown", e => { if (e.key === "Escape" && ui.menu) { ui.menu = false; chrome(route()); $("#menu-b").focus(); } });
   // the value under the pointer on any chart
   document.addEventListener("pointermove", e => {

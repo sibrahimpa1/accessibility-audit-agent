@@ -1,11 +1,14 @@
 """Problems found by giving the audit ordinary web pages, and the service two people at once."""
+import re
+import shutil
 import threading
 
 import pytest
 
-from curbcut import audit, gate, rules as R, service as S
+from curbcut import audit, check, dom, gate, rules as R, service as S, sitebuild
 from curbcut.site import PAGES, PULLS
 from test_hardening import drain, findings, make, ready
+from test_parity import js
 
 LINK = '<a href="/fares">See all fares</a>'
 
@@ -218,3 +221,75 @@ def test_two_files_for_one_address_are_both_audited(tmp_path):
     (tmp_path / "about" / "index.html").write_text("<p>two</p>")
     assert sorted(gate.load_dir(tmp_path)["pages"].values()) == ["<p>one</p>", "<p>two</p>"]
 
+
+# --- a page from outside ----------------------------------------------------------------------------
+
+BREAD = (sitebuild.WEB / "example.html").read_text(encoding="utf-8")
+
+
+def test_the_fixed_copy_keeps_the_page_and_leaves_what_a_person_must_decide():
+    r = check.check(BREAD)
+    fixed = r["fixed"]
+    assert {c["rule"] for c in check.check(fixed["html"])["causes"]} == {"image-alt", "heading-order", "link-purpose"}
+    assert fixed["score"] > r["score"] and fixed["people"]["keyboard"] == "ok" and r["people"]["keyboard"] == "blocked"
+    back = fixed["html"]
+    for c in reversed(fixed["changes"]):
+        assert c["after"] in back
+        back = back.replace(c["after"], c["before"], 1)
+    assert back == BREAD
+
+
+def test_a_stylesheet_of_its_own_is_fixed_too():
+    r = check.check('<html lang="en"><title>t</title><p class="a">Hi</p>', "/* soft */ h1, .a { color : #bbb !important; }")["fixed"]
+    assert r["left"] == 0 and r["css"].startswith("/* soft */ h1, .a { color:#") and "!important" in r["css"]
+
+
+@pytest.mark.parametrize("html,css", [("", ""), ("  ", ""), (None, ""), ("<p>", 7), ("x" * 400_001, "")])
+def test_a_check_needs_a_page_of_a_sensible_size(html, css):
+    with pytest.raises(ValueError):
+        check.check(html, css)
+
+
+def test_a_check_through_the_api_stores_nothing():
+    from fastapi.testclient import TestClient
+
+    from curbcut.api import make_app
+    svc, _ = make()
+    c = TestClient(make_app(svc))
+    before = svc.s.x("SELECT COUNT(*) FROM records").fetchone()[0]
+    r = c.post("/api/check", json={"html": BREAD}, headers={"X-User": "ruth"})
+    assert r.status_code == 200 and len(r.json()["fixed"]["changes"]) == 12
+    assert c.post("/api/check", json={"html": BREAD}).status_code == 401
+    assert c.post("/api/check", json={"html": ""}, headers={"X-User": "ruth"}).status_code == 409
+    assert svc.s.x("SELECT COUNT(*) FROM records").fetchone()[0] == before
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_pasted_page_cant_run_load_or_leave_anything():
+    html = """<base href="https://e.example/"><meta http-equiv="refresh" content="0;url=https://e.example/"><body onload="x()"><script src="https://e.example/a.js"></script>
+<img/onerror=x() src="https://e.example/a.png"><iframe src="https://e.example"></iframe><link rel=stylesheet href="https://e.example/a.css">
+<p style="background:url('https://e.example/b.png')">hi</p><style>@import "https://e.example/c.css";p{background:url(https://e.example/d.png)}</style><!-- open <p> --><textarea><script>x()"""
+    out = js([{"kind": "framed", "html": html, "css": "p{background:url(https://e.example/f.png)}</style><script>x()</script>"}])[0]
+    tags = re.sub(r"<style[^>]*>.*?</style>", lambda m: "" if "e.example" not in m.group(0) else m.group(0), out, flags=re.S)  # text to a browser
+    tags = re.sub(r"<textarea.*?</textarea>|\sdata-x\w+=\"[^\"]*\"", "", tags, flags=re.S)  # kept as inert data
+    assert "e.example" not in tags and tags.count("<script>") == 1 and not re.search(r"[\s/]on\w+\s*=", tags)
+
+
+def test_a_rule_is_never_missed_because_of_where_it_is_filed():
+    css = "p{a:1}P.x{a:2}.x.y{a:3}#k.x{a:4}.x#k{a:5}[class]{a:6}*{a:7}.x[id=k]{a:8}div>.y{a:9}div p{a:10}a:hover{a:11}.a.b,p#q{a:12}::after{a:13}"
+    root = dom.parse('<div id=k class="x y"><p class="y x">1<p id=q class=x>2</div><p id="">3<b class="b a">4</b></p>')
+    rules = dom.sheet(root, css)
+    for n in root.walk():
+        every = [i for i, (sel, _) in enumerate(rules) if ":" not in sel and dom.selector_matches(n, sel)]
+        assert sorted(i for i, sel, _ in rules.near(n) if dom.selector_matches(n, sel)) == every
+
+
+def test_a_check_has_a_ceiling_on_elements_and_on_audits(monkeypatch):
+    with pytest.raises(ValueError, match="elements"):
+        check.check("<b>" * 5_001)
+    runs = []
+    real = audit.run_site
+    monkeypatch.setattr(audit, "run_site", lambda web: runs.append(1) or real(web))
+    page = '<html lang="en"><title>t</title>' + "".join(f'<div onclick="go({i})">Go {i}</div>' for i in range(1_500))
+    r = check.check(page)
+    assert r["fixed"]["left"] and r["fixed"]["changes"] and len(runs) < 30

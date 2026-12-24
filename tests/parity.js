@@ -14,6 +14,11 @@ const run = {
       seen: paths.map(p => Core.stops(roots[p])[0].map(s => [s.node, s.visible, s.silent])) };
   },
   gate: c => Core.evaluate(c.web, c.edits, c.policy, c.contracts, c.covered),
+  check: c => {
+    const web = Core.ownPage(c.html, c.css), [fs, roots] = Core.runSite(web);
+    return { score: Core.score(fs), people: Core.groupsOf(fs), causes: Core.causes(fs, 1).map(x => [x.rule, x.sig, x.count]), sr: Core.screenReader(roots[Core.OWN], fs), fixed: Core.fixedCopy(web) };
+  },
+  framed: c => Core.framed(c.html, c.css, "", ""),
   order: c => { const r = Core.parse(c.html); r._css = Core.parseCss(c.css); return Core.orderDiff(c.expected, r); },
   plan: c => Core.plan(c.findings, c.causes, c.fixes, c.steps, c.hours, c.must),
   fix: c => Core.applyFix(c.web, c.ops),

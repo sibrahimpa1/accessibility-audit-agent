@@ -19,6 +19,7 @@
     GET  /api/focus?path=/book; PUT the same {expected, version}
     GET  /api/exceptions; POST {cause, ground, reason, instead, until}, /api/exceptions/{id}/accept|decline|withdraw
     PUT  /api/criteria/{sc} {result, note}       a manual test result
+    POST /api/check {html, css}                  audit any one page and get a fixed copy; nothing is stored
     GET  /api/report.json, /api/report.csv, /api/report.html
     GET  /api/jobs, /api/errors, /api/audit, /api/logs
     POST /api/errors/{job}/retry|drop, PUT /api/settings/{key}, POST /api/worker/run
@@ -40,7 +41,7 @@ try:
 except ImportError:  # pragma: no cover
     FastAPI = None
 
-from . import audit as A, fixes as F, report as Rp
+from . import audit as A, check as C, fixes as F, report as Rp
 from .platform.auth import Forbidden, HeaderAuth, TokenAuth, check_webhook
 from .platform.store import Conflict
 from .service import Service
@@ -316,6 +317,10 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
         if kind == "json":
             return {"criteria": rows, "standing": Rp.standing(rows), "statement": doc}
         raise HTTPException(404, "Use json, csv or html.")
+
+    @app.post("/api/check")
+    def check(body: dict = Body(...), user: str = may("read")):
+        return guard(C.check, body.get("html"), body.get("css") or "")
 
     @app.post("/api/worker/run")
     def run_worker(user: str = may("jobs.run")):

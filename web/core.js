@@ -73,7 +73,7 @@
       if (nxt === "!" || nxt === "?" || (nxt === "/" && !/[a-zA-Z]/.test(html[i + 2] || ""))) { const e = html.indexOf(">", i); i = e < 0 ? html.length : e + 1; continue; }
       if (nxt === "/") {
         endRe.lastIndex = i;
-        const m = endRe.exec(html); if (!m) break;
+        const m = endRe.exec(html); if (!m) { rootNode.end = i; break; }
         i = endRe.lastIndex;
         const tag = m[1].toLowerCase(); let x = cur, up = 1, leaves = false;
         while (x && x.tag !== tag) { leaves = leaves || x === foreign; if (CELL.has(x.tag) && !TABLE.has(tag)) { x = null; break; } x = x.parent; up++; }
@@ -83,7 +83,7 @@
       tagRe.lastIndex = i;
       let m = tagRe.exec(html);
       if (!m) { cur.text += "<"; i++; continue; }
-      if (html[tagRe.lastIndex] !== ">") break; // the page ends inside a tag
+      if (html[tagRe.lastIndex] !== ">") { rootNode.end = i; break; } // the page ends inside a tag
       i = tagRe.lastIndex + 1;
       const tag = m[1].toLowerCase(), body = m[2], attrs = Object.create(null);
       for (const a of body.matchAll(/([^\s/>=][^\s/>=]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?/g)) {
@@ -99,7 +99,7 @@
         const re = new RegExp("</" + tag + "(?=[\\s/>])", "gi"); re.lastIndex = i; m = re.exec(html);
         const end = m ? m.index : html.length, e = html.indexOf(">", end);
         node.text = RCDATA.has(tag) ? unescape(html.slice(i, end)) : html.slice(i, end);
-        i = e < 0 ? html.length : e + 1;
+        node.until = i = e < 0 ? html.length : e + 1;
         continue;
       }
       const closed = VOID.has(tag) || ((foreign || tag === "svg" || tag === "math") && body.trimEnd().endsWith("/"));
@@ -219,9 +219,26 @@
   }
   const count = (s, re) => (s.match(re) || []).length;
   const specificity = t => { const s = t.replace(/\[[^\]]*\]/g, "["); return [count(s, /#[\w-]+/g), count(s, /\.[\w-]+|\[/g), count(s, /(?:^|[\s>])[a-zA-Z]/g)]; };
+  /* Rules filed by the last part of their selector, so an element is only tested against rules that can match it. */
+  const FILED = new WeakMap();
+  function near(n, rules) {
+    let f = FILED.get(rules);
+    if (!f) {
+      FILED.set(rules, f = new Map());
+      rules.forEach((r, i) => {
+        const m = r.sel.includes(":") ? null : SIMPLE.exec(r.sel.split(/\s+/).filter(Boolean).pop() || "");
+        if (!m) return;
+        const names = [...(m[2] || "").matchAll(/([.#])([\w-]+)|\[([^\]]*)\]/g)].filter(p => p[1]).map(p => p[1] + p[2]);
+        const k = names.find(x => x[0] === "#") || names[0] || (m[1] || "*").toLowerCase();
+        if (!f.has(k)) f.set(k, []);
+        f.get(k).push([r, i]);
+      });
+    }
+    return [...new Set(["*", n.tag, "#" + (n.attrs.id || ""), ...classes(n).map(c => "." + c)])].flatMap(k => f.get(k) || []);
+  }
   function ownStyle(n, rules) {
     if (n._st && n._rules === rules) return n._st;
-    const hits = rules.map((r, i) => ({ r, k: [specificity(r.sel), i] })).filter(h => !h.r.sel.includes(":") && selectorMatches(n, h.r.sel));
+    const hits = near(n, rules).filter(h => selectorMatches(n, h[0].sel)).map(h => ({ r: h[0], k: [specificity(h[0].sel), h[1]] }));
     const out = {};
     const put = h => Object.keys(h.r.props).forEach(k => { out[k] = [h.r.props[k], h.r.sel]; });
     sorted(hits.filter(h => !h.r.important), h => h.k).forEach(put);
@@ -613,16 +630,47 @@
     });
     return Array.from(out.values());
   }
+  const COLOR = /(?<![\w-])color\s*:\s*[^;}!]*[^;}!\s]/gi;
+  /* [file, source] of the stylesheet block that decides `prop` for a selector: the site's or the page's own. */
+  function block(web, path, sel, prop) {
+    const mine = walk(parse(web.pages[path])).filter(n => n.tag === "style").map(n => n.text).join("\n");
+    for (const [file, css] of [[path, mine], ["css", web.css]]) { const b = locate(css, sel, prop); if (b) return [file, b]; }
+    return [null, null];
+  }
   function suggestion(item, f, web) {
-    if (item.rule === "color-contrast" && f.css) {
-      const m = new RegExp(esc(f.css) + "\\{[^}]*\\}").exec(web.css), re = new RegExp("(?<![\\w-])color:\\s*" + esc(f.fg), "i");
-      if (!m || !re.test(m[0])) return null;
-      const to = nearestPassing(f.fg, f.bg, f.need);
-      return to && { file: "css", before: m[0], after: m[0].replace(re, "color:" + to), text: `Use ${to}, the closest colour that reaches ${g(f.need)}:1` };
+    const { rule } = item, { snippet, path } = f, edit = (file, before, after, text) => ({ file, before, after, text });
+    const into = attr => snippet.replace(/^<[^\s/>]+/, m => m + " " + attr);
+    if (rule === "color-contrast" && f.css) {
+      const to = nearestPassing(f.fg, f.bg, f.need); if (!to) return null;
+      const [file, b] = f.css === "style attribute" ? [path, snippet] : block(web, path, f.css, "color");
+      if (!b || b.search(COLOR) < 0) return null;
+      return edit(file, b, b.replace(COLOR, () => "color:" + to), `Use ${to}, the closest colour that reaches ${g(f.need)}:1`);
     }
-    if (item.rule === "keyboard") {
-      const m = new RegExp(esc(f.snippet) + "([^<]*)</(\\w+)>").exec(web.pages[f.path]);
-      return m && { file: f.path, before: m[0], after: f.snippet.replace(/^<\w+\s*/, '<button type="button" ').trimEnd() + m[1] + "</button>", text: "Make it a button" };
+    if (rule === "keyboard") {
+      const m = new RegExp(esc(snippet) + "([^<]*)</(div|span|a|p)>").exec(web.pages[path]);
+      return m && edit(path, m[0], snippet.replace(/^<\w+\s*/, '<button type="button" ').trimEnd() + m[1] + "</button>", "Make it a button");
+    }
+    if (rule === "focus-visible") {
+      const [file, b] = block(web, path, f.css, "outline(?:-style|-width)?");
+      return b && edit(file, b, b.replace(/(?<![\w-])outline(?:-style|-width)?\s*:[^;}]*;?\s*/gi, ""), "Give the focus ring back");
+    }
+    if (rule === "target-size") {
+      const [file, b] = block(web, path, f.css, "(?:min-)?(?:width|height)");
+      return b && edit(file, b, b.replace(/[;\s]*\}$/, ";min-width:24px;min-height:24px}"), "Make it at least 24 by 24 px");
+    }
+    if (rule === "meta-viewport") return edit(path, snippet, snippet.replace(/\s*[,;]?\s*(?:maximum-scale|user-scalable)\s*=\s*[\w.]+/gi, "").replace(/(content\s*=\s*["']?)\s*[,;]\s*/gi, "$1"), "Let people zoom");
+    if (rule === "label") {
+      const m = /placeholder="([^"]*[^"\s][^"]*)"/i.exec(snippet);
+      return m && edit(path, snippet, into(`aria-label="${m[1]}"`), "Use the placeholder as its name too");
+    }
+    if (rule === "image-alt") {
+      const m = /\salt="\s*(?:image|picture|photo) of\s+([^"]+)"/i.exec(snippet);
+      return m && edit(path, snippet, snippet.slice(0, m.index) + ` alt="${m[1][0].toUpperCase() + m[1].slice(1)}"` + snippet.slice(m.index + m[0].length), "Say what it shows, not that it is an image");
+    }
+    if (rule === "document-title") {
+      const all = walk(parse(web.pages[path])), h1 = all.find(n => n.tag === "h1"), hd = all.find(n => n.tag === "head"), nm = h1 ? allText(h1) : "";
+      if (!nm || !hd || walk(hd).some(n => n.tag === "title")) return null;
+      return edit(path, hd.raw, `${hd.raw}<title>${nm.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</title>`, "Use the main heading as the title");
     }
     return null;
   }
@@ -631,11 +679,12 @@
     if (!n || (tabindex(n) || 0) <= 0) return null;
     return { file: path, before: n.raw, after: n.raw.replace(/\s+tabindex\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/g, ""), text: "Remove tabindex, so it follows the page" };
   }
-  function proved(fix, web, before, max) {
-    let patched; try { patched = headOf(web, [fix]); } catch (e) { return false; }
+  function afterFix(fix, web, before, max) {
+    let patched; try { patched = headOf(web, [fix]); } catch (e) { return null; }
     const fs = runSite(patched)[0], m = match(before, fs);
-    return !m[0].length && !m[1].length && fs.length <= max;
+    return !m[0].length && !m[1].length && fs.length <= max ? [patched, fs] : null;
   }
+  const proved = (fix, web, before, max) => afterFix(fix, web, before, max) !== null;
   function evaluate(web, edits, policy, contracts, covered) {
     let head; try { head = headOf(web, edits); } catch (e) { return { verdict: "conflict", why: e.message, items: [], focus: [], fixed: [], carried: 0, journey: [], blocking: 0 }; }
     const [base, baseRoots] = runSite(web), [after, roots] = runSite(head), [fresh, worse, carried, gone] = match(base, after);
@@ -660,6 +709,55 @@
     const j0 = journey(base), j1 = journey(after), moved = [];
     j0.forEach((b, i) => Object.keys(b.people).forEach(who => { const from = b.people[who].status, to = j1[i].people[who].status; if (rank[from] !== rank[to]) moved.push({ path: b.path, step: b.label, who, from, to }); }));
     return { verdict: blocking ? "fail" : "pass", why: null, items, focus: order, fixed: group(gone, baseRoots, "fixed"), carried: carried.length, blocking, journey: moved, score: [score(base), score(after)] };
+  }
+
+  // ---- check.py ---------------------------------------------------------------------------------
+  const OWN = "/your-page", MAX_CHARS = 400000, MAX_ELEMENTS = 5000;
+  function ownPage(html, css) {
+    if (!html.trim()) throw new Error("Paste the page's HTML first.");
+    if (html.length + css.length > MAX_CHARS) throw new Error("Up to 400,000 characters at a time.");
+    if (walk(parse(html)).length - 1 > MAX_ELEMENTS) throw new Error("Up to 5,000 elements at a time.");
+    return { pages: { [OWN]: html }, css };
+  }
+  /* How many audits the fixed copy may use: fewer for a heavier page. */
+  function budget(web) {
+    let work = Array.from(web.pages[OWN]).length + Math.floor(Array.from(web.css).length / 8); const stack = [[parse(web.pages[OWN]), 0]];
+    while (stack.length) { const [n, d] = stack.pop(); work += 40 + d; n.children.forEach(c => stack.push([c, d + 1])); }
+    return Math.max(3, Math.min(80, Math.floor(1500000 / work)));
+  }
+  const groupsOf = findings => Object.fromEntries(Object.keys(K.people).map(p => {
+    const hits = findings.filter(f => f.people.includes(p)).map(f => f.impact);
+    return [p, hits.length ? LEVEL[hits.reduce((a, b) => RANK[b] > RANK[a] ? b : a)] : "ok"];
+  }));
+  function offer(f, web, findings) { const fix = suggestion(f, f, web); return fix && proved(fix, web, findings, findings.length - 1) ? fix : null; }
+  function fixedCopy(web) {
+    let findings = runSite(web)[0], audits = 0, i = 0; const most = budget(web), changes = [], tried = new Set();
+    while (i < findings.length && audits < most) {
+      const f = findings[i], k = [f.rule, f.sig, f.snippet, f.bg || ""].join("\u0001"), fix = tried.has(k) ? null : suggestion(f, f, web); let got = null;
+      if (!tried.has(k) && (fix || f.css)) audits++;
+      if (fix) { got = afterFix(fix, web, findings, findings.length - 1); }
+      if (got) { [web, findings] = got; changes.push({ rule: f.rule, text: fix.text, file: fix.file, before: fix.before, after: fix.after }); i = 0; }
+      else { tried.add(k); i++; }
+    }
+    return { html: web.pages[OWN], css: web.css, changes, left: findings.length, score: score(findings), people: groupsOf(findings) };
+  }
+  /* A page from outside, for the sandboxed frame: numbered, and without anything that runs, loads or navigates. */
+  function framed(html, css, extra, script) {
+    const root = parse(html), all = walk(root).slice(1), gone = new Set(["script", "noscript", "template", "link", "base", "iframe", "object", "embed", "frame", "frameset"]);
+    // the content security policy blocks loading anyway; this keeps the browser from trying
+    const quiet = t => t.replace(/@import[^;]*;?/gi, "").replace(/url\(\s*(?!["']?data:)[^)]*\)/gi, "none");
+    const blank = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 32"><path d="M0 0h48v32H0z" fill="#e8e6df"/><path d="m15 23 6-8 4 5 3-3 5 6z" fill="#b9b4a5"/><circle cx="30" cy="11" r="2" fill="#b9b4a5"/></svg>');
+    let out = "", at = 0;
+    all.forEach(n => {
+      out += html.slice(at, n.at).replace(/<!--[\s\S]*?(?:-->|$)/g, ""); at = n.at + n.raw.length;
+      const until = RAW.has(n.tag) || RCDATA.has(n.tag) ? n.until : at;
+      if (gone.has(n.tag) || (n.tag === "meta" && get(n, "http-equiv") !== null)) { at = until; return; }
+      out += quiet(n.raw).replace(/^<([^\s/>]+)/, `<$1 data-n="${n.idx}"`).replace(/([\s/"'])on(\w+)(?=\s*=)/gi, "$1data-on$2").replace(/([\s/"'])(src|srcset|poster|background|data|ping|action|formaction)(?=\s*=)/gi, "$1data-x$2").replace(/^<img\b/i, m => m + ` src="${blank}"`);
+      if (until > at) { out += n.tag === "style" ? quiet(html.slice(at, until)) : html.slice(at, until); if (!new RegExp("</" + n.tag + "[^<]*>$", "i").test(html.slice(at, until))) out += `</${n.tag}>`; at = until; }
+    });
+    out += html.slice(at, root.end).replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+    const style = t => "<style>" + t.replace(/<\/style/gi, "<\\/style") + "</style>";
+    return "<!doctype html>" + style("img{background:#e8e6df;min-width:24px;min-height:24px;object-fit:cover}" + quiet(css)) + out + style(extra) + "<script>" + script + "</" + "script>";
   }
 
   // ---- plan.py ----------------------------------------------------------------------------------
@@ -833,5 +931,5 @@
     return Object.assign({}, fx, { ops: [["css", old, old.split("color:" + sw.before).join("color:" + colour)]], swatch: Object.assign({}, sw, { after: colour }) });
   }
 
-  return { init, numbered, parse, walk, runSite, causes, score, screenReader, stops, record, orderDiff, journey, conformance, headOf, evaluate, match, plan, problems, state, inForce, blocksStep, causeKey, rows, standing, toCsv, toHtml, statementDoc, longDate, applyFix, recolour, validHex, contrast, key, ks, checkPage, parseCss };
+  return { init, numbered, parse, walk, runSite, causes, score, screenReader, stops, record, orderDiff, journey, conformance, headOf, evaluate, match, plan, problems, state, inForce, blocksStep, causeKey, rows, standing, toCsv, toHtml, statementDoc, longDate, applyFix, recolour, validHex, contrast, key, ks, checkPage, parseCss, OWN, ownPage, groupsOf, offer, fixedCopy, framed };
 });
