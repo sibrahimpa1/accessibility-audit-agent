@@ -1,6 +1,6 @@
 """Live mode (CURBCUT_LIVE=1 and ANTHROPIC_API_KEY): Claude drafts alt text, button names and link
-sentences. fixes.check_draft decides whether a draft is offered, exactly as for the recorded
-drafts in recorded.json, which the demo and the tests replay."""
+sentences. fixes.check_draft decides whether a draft is offered, exactly as for the sample
+drafts in sample_drafts.json, which the demo and the tests use."""
 import base64
 import json
 import os

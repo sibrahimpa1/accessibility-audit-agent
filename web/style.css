@@ -1,6 +1,6 @@
-/* Street signs: black plates, tactile-paving yellow for where you are, concrete ground, flat sheets. */
+/* Tactile paving and fingerposts: a yellow strip, a black sign pointing from where you are, cool concrete. */
 @font-face{font-family:"Atkinson Next";src:url(data:font/woff2;base64,/*FONT*/) format("woff2");font-weight:200 800;font-display:block}
-:root{--ink:#1b1c1e;--soft:#55585c;--line:#cfd0cb;--ground:#e8e8e3;--sheet:#fff;--sun:#ffcd00;--blocked:#b3123f;--hard:#a14a00;--friction:#5d5d12;--ok:#12663a;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root{--ink:#1b1c1e;--soft:#4f555c;--line:#c9ced5;--ground:#e3e7ec;--sheet:#fff;--sun:#ffcd00;--blocked:#b3123f;--hard:#a14a00;--friction:#5d5d12;--ok:#12663a;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 *{box-sizing:border-box}[hidden]{display:none!important}
 html{scroll-padding-top:72px}
 body{margin:0;background:var(--ground);color:var(--ink);font:15px/1.45 "Atkinson Next",system-ui,sans-serif;font-variant-numeric:tabular-nums}
@@ -13,16 +13,17 @@ small{display:block;font-size:13px;line-height:18px;color:var(--soft);font-weigh
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px;box-shadow:0 0 0 2px var(--sun)}main:focus{outline:0;box-shadow:none}
 .skip{position:fixed;left:16px;top:-60px;z-index:50;background:var(--sun);padding:8px 16px}.skip:focus{top:8px}
 
-.sign{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:24px;height:56px;padding:0 24px;background:var(--ink);color:#fff}
-.sign :focus-visible{outline-color:#fff;box-shadow:none}
+.sign{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:24px;height:56px;padding:0 24px;background:var(--sun);color:var(--ink)}
+.sign :focus-visible{box-shadow:none}
 .brand{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700;text-decoration:none}
 .plates{display:flex;gap:4px;flex:1}
-.plates a{display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;border-radius:3px;text-decoration:none;font-weight:600}
-.plates a:hover{background:#3a3c40}.plates a[aria-current]{background:var(--sun);color:var(--ink)}
-.plates .n{font-size:13px;font-weight:500;opacity:.85}
+.plates a{position:relative;isolation:isolate;display:flex;align-items:center;gap:8px;height:38px;padding:0 20px 0 14px;text-decoration:none;font-weight:600}
+.plates a::before{content:"";position:absolute;inset:0;z-index:-1;clip-path:polygon(0 0,calc(100% - 12px) 0,100% 50%,calc(100% - 12px) 100%,0 100%)}
+.plates a:hover::before{background:#e6b800}.plates a[aria-current]{color:#fff}.plates a[aria-current]::before{background:var(--ink)}
+.plates .n{font-size:13px;font-weight:500;}
 .menu{position:relative;display:flex;align-items:center;gap:16px}
-.demo-link{font-size:13px;color:#d6d7d3}
-.menu>button{height:36px;padding:0 12px;border:1px solid #8c8e92;border-radius:3px;background:none;color:#fff;cursor:pointer}
+.demo-link{font-size:13px}
+.menu>button{height:36px;padding:0 12px;border:1px solid var(--ink);border-radius:3px;background:none;cursor:pointer}
 .menu .short{display:none}
 .pop{position:absolute;right:0;top:44px;width:260px;padding:8px;background:#fff;color:var(--ink);border:1px solid var(--ink);border-radius:3px}
 .pop button,.pop a{display:block;width:100%;padding:8px 12px;border:0;border-radius:3px;background:none;text-align:left;text-decoration:none;cursor:pointer}
@@ -50,7 +51,7 @@ input:not([type=checkbox],[type=range],[type=color]),select,textarea{min-height:
 textarea{width:100%;resize:vertical}input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--ink)}input[type=range]{accent-color:var(--ink)}
 .switch,.checks label{display:flex;align-items:center;gap:8px;min-height:28px}
 .pick{display:flex;align-items:center;gap:8px}.field{display:grid;gap:4px;font-weight:600;margin-top:12px}.field>*{font-weight:400}.field.row{display:flex;align-items:center;gap:8px;margin:0}
-.tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:16px}.tabs a{padding:6px 14px;border-radius:3px;text-decoration:none}.tabs a:hover{background:#d9d9d3}.tabs a[aria-current]{background:var(--sun);font-weight:600}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:16px}.tabs a{padding:6px 14px;border-radius:3px;text-decoration:none}.tabs a:hover{background:#d3d9e0}.tabs a[aria-current]{background:var(--sun);font-weight:600}
 
 .mark{width:20px;height:20px;flex:none}.mark.blocked{color:var(--blocked)}.mark.hard{color:var(--hard)}.mark.friction{color:var(--friction)}.mark.ok{color:var(--ok)}
 .imp{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}.imp .mark{width:16px;height:16px}.imp.dim .mark{color:var(--soft)}
@@ -110,9 +111,9 @@ dialog{width:min(560px,calc(100vw - 32px));max-height:80vh;padding:0;border:1px 
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 
 @media (max-width:1180px){.planner,.hist{grid-template-columns:1fr}.plan{order:0}.listing{grid-template-columns:300px minmax(0,1fr)}
-  .lens{grid-template-columns:minmax(0,1fr) 320px}.lens .list{display:none}.head .pick:not(.wide){display:flex}.sign{gap:16px;padding:0 16px}.plates a{padding:0 10px}.demo-link{font-size:13px}}
+  .lens{grid-template-columns:minmax(0,1fr) 320px}.lens .list{display:none}.head .pick:not(.wide){display:flex}.sign{gap:16px;padding:0 16px}.plates a{padding:0 16px 0 10px}.demo-link{font-size:13px}}
 @media (max-width:760px){body{padding-bottom:64px}html{scroll-padding-bottom:140px}main{padding:16px 12px 96px}.sign{justify-content:space-between;height:52px}
-  .plates{position:fixed;left:0;right:0;bottom:0;z-index:20;gap:0;padding:4px;background:var(--ink)}.plates a{flex:1;justify-content:center;height:48px;padding:0;font-size:13px;position:relative}.plates .n{position:absolute;top:2px;right:4px;font-size:12px}
+  .plates{position:fixed;left:0;right:0;bottom:0;z-index:20;gap:0;padding:4px;background:var(--sun)}.plates a{flex:1;justify-content:center;height:48px;padding:0 6px 0 0;font-size:13px}.plates a::before{clip-path:polygon(0 0,calc(100% - 8px) 0,100% 50%,calc(100% - 8px) 100%,0 100%)}.plates .n{position:absolute;top:1px;right:10px;font-size:12px}
   .menu .short{display:inline}.menu .full{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.head h1{flex:1 1 100%}.lens .head h1{flex:1}
   .listing{grid-template-columns:1fr}.listing.picked>.list,.listing:not(.picked)>.detail{display:none}.back{display:inline-block;margin-bottom:12px}.list{max-height:none}.detail{padding:16px}
   .lens{grid-template-columns:1fr}.lens .seg button{padding:4px 10px}.screen{height:60vh;min-height:0}.side{height:auto;min-height:0}

@@ -13,7 +13,7 @@ The demo audits a made-up ferry company. Everything in it is live: approve, ship
 - **Journey.** Six groups of people, four booking steps, and where each group is stopped.
 - **Release plan.** Set the hours you have and get the fixes that let the most groups through, in order, with the hour each group gets through and what the next one costs.
 - **Pages.** The audited page itself through four lenses: barriers, what a screen reader says, the path of the Tab key, and low vision. The lead can set the order Tab should follow.
-- **Fixes.** One fix per root cause, with the change, colour options that pass, and approvals. Claude drafts words such as alt text; code checks them against the facts and refuses drafts that fail.
+- **Fixes.** One fix per root cause, with the change, colour options that pass, and approvals. Words such as alt text start as drafts; code checks them against the facts and refuses drafts that fail.
 - **Pull request gate.** Main and the pull request are both audited. Old barriers don't count, even when their markup was edited; new or worse ones block by policy, and so does a broken focus order. A change is only offered when an audit proves it.
 - **Exceptions.** Ground (European Accessibility Act), alternative and end date, checked by rule and decided by the client. An exception never counts as conformance.
 - **Report.** All 55 WCAG 2.2 A and AA criteria with their EN 301 549 clauses, as CSV or HTML, and the statement. An automated pass is never reported as conformance: that takes a recorded manual test.
@@ -25,7 +25,7 @@ The demo audits a made-up ferry company. Everything in it is live: approve, ship
 
 ## Run it
 
-Python 3.9+, standard library only for the engine. No API key is needed: Claude's drafts are recorded.
+Python 3.9+, standard library only for the engine. No API key is needed: the drafts in the demo are sample text, not model output (`curbcut/sample_drafts.json`). With `CURBCUT_LIVE=1` and `ANTHROPIC_API_KEY`, `curbcut/live.py` asks Claude for them instead.
 
 ```bash
 python -m curbcut check page.html site.css   # audit a saved page
@@ -85,7 +85,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8010/api/plan?hours=12
 | The same engine in the browser | `web/core.js` |
 | The demo's state and screens | `web/board.js`, `web/app.js` |
 
-- **Code decides, Claude drafts.** Whether text reaches 4.5:1 has a right answer. A wrong fact in alt text misleads the people it is for, so code checks every draft.
+- **Code decides, a model only drafts.** Whether text reaches 4.5:1 has a right answer. A wrong fact in alt text misleads the people it is for, so code checks every draft.
 - **Two engines, one answer.** The demo runs a JavaScript port. `tests/test_parity.py` runs both on every page, fix, pull request and a range of plans, and compares the results.
 - **The plan is a search, not a ranking.** Every combination of goals for the six groups is priced and the best one that fits is taken; leftover hours go to the fixes that raise the score most.
 - **The audited page is untrusted.** The demo shows it in a sandboxed frame, and the page's content security policy lists the hash of each script that may run.

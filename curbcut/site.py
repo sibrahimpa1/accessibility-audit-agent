@@ -131,7 +131,7 @@ PAGES = {
 """),
 }
 
-# What each image shows, as a person who looked at it wrote it down. Claude's alt text drafts are
+# What each image shows, as a person who looked at it wrote it down. Alt text drafts are
 # checked against these facts; in live mode the image itself is sent as well.
 IMAGES = {
     "/img/logo.svg": {"kind": "logo", "facts": "the Saltmarsh Ferries logo, a wave under the company name"},

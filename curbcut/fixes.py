@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import audit, dom, rules as R, site as S
 
-RECORDED = json.loads((Path(__file__).parent / "recorded.json").read_text())
+SAMPLES = json.loads((Path(__file__).parent / "sample_drafts.json").read_text())
 SOCIAL = {"fb": "Facebook", "ig": "Instagram", "x": "X"}
 HOURS = {"style": 1.0, "markup": 1.5, "content": 0.5, "page": 0.5, "ticket": 6.0}  # a first estimate; the lead can change it
 SLOW = {"keyboard": 3.0}  # a real control needs its behaviour tested too
@@ -86,11 +86,11 @@ def _h1(html):
 
 
 def _draft(key, kind, ctx, fallback=None):
-    text = RECORDED.get(key)
+    text = SAMPLES.get(key)
     problems = check_draft(kind, text, ctx)
     used = text if not problems else fallback
     return {"key": key, "kind": kind, "text": text, "problems": problems, "used": used,
-            "source": "claude" if not problems else ("facts" if fallback is not None else "none")}
+            "source": "draft" if not problems else ("facts" if fallback is not None else "none")}
 
 
 def _fix(fid, cause, title, kind, ops, note, source="code", draft=None, ticket=False):
@@ -314,7 +314,7 @@ def propose(web, findings, causes):
             continue
         if fx["draft"] and fx["draft"]["source"] == "none":
             fx["ticket"], fx["approvals"], fx["ops"], fx["hours"] = True, [], [], HOURS["ticket"]
-            fx["note"] += " Claude's draft failed its checks and there is nothing safe to fall back on, so a person writes it."
+            fx["note"] += " The draft failed its checks and there is nothing safe to fall back on, so a person writes it."
         res, intro = prove(web, fx, base)
         fx["resolves"] = [list(k) for k in res]
         fx["introduces"] = [list(k) for k in intro]

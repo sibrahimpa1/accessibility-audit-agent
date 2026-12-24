@@ -62,7 +62,7 @@ class Board:
             raise PermissionError(f"{p['title']} can't approve this; it needs " + " and ".join(ROLE_NAME[r] for r in fx["approvals"]))
         if st["shipped"] or st["rejected"]:
             raise ValueError("this fix is already " + ("shipped" if st["shipped"] else "rejected"))
-        if fx.get("draft") and fx["draft"]["source"] == "claude" and fx["draft"]["problems"]:
+        if fx.get("draft") and fx["draft"]["source"] == "draft" and fx["draft"]["problems"]:
             raise ValueError("the draft failed its checks")
         st["approved_by"][p["role"]] = who
         self.log.append(("approve", fid, who))
