@@ -4,7 +4,7 @@ says and where Tab goes on each page, who gets stuck at which step of the bookin
 WCAG 2.2 conformance table."""
 import re
 
-from . import rules as R, site as S
+from . import dom, rules as R, site as S
 
 IMPACT_W = {"critical": 8, "serious": 5, "moderate": 2, "minor": 1}
 
@@ -64,7 +64,7 @@ def screen_reader(root, findings):
 
     def visit(n, hidden):
         hidden = hidden or n.get("aria-hidden") == "true"
-        if n.tag in ("head", "script", "style", "svg"):
+        if n.tag in dom.RAW | {"head", "svg"} or "hidden" in n.attrs:
             return
         say, kind = None, "text"
         if hidden:
@@ -82,10 +82,10 @@ def screen_reader(root, findings):
             name = R.accessible_name(n, root)
             say, kind = (f"{name}, button" if name else "button"), "control"
         elif n.tag == "img":
-            alt = n.get("alt")
+            alt = (n.get("alt") or "") if "alt" in n.attrs else None
             if alt == "":
                 return
-            say, kind = ("image, " + (alt if alt is not None else n.get("src").rsplit("/", 1)[-1])), "image"
+            say, kind = ("image, " + (alt if alt is not None else (n.get("src") or "no description").rsplit("/", 1)[-1])), "image"
         elif n.tag in ("input", "select"):
             name = R.accessible_name(n, root)
             role = "combo box" if n.tag == "select" else ("edit text" if n.get("type") in (None, "text", "email", "password") else n.get("type"))
@@ -117,14 +117,8 @@ def screen_reader(root, findings):
 
 def tab_path(root, findings, css):
     """Every stop the Tab key makes, in order, and the controls it never reaches."""
-    from . import dom
-    rules_css = dom.parse_css(css)
-    invisible = set()
-    for sel, props in dom.pseudo_rules(rules_css, "focus"):
-        if props.get("outline", "").strip() in ("none", "0"):
-            base = sel.rsplit(":", 1)[0]
-            if not [s for s, p in rules_css if s.startswith(base + ":focus-visible")]:
-                invisible |= {n.idx for n in root.walk() if dom.selector_matches(n, base)}
+    rules_css = dom.sheet(root, css)
+    invisible = {n.idx for _, hits in dom.lost_focus(root, rules_css, R.focusable) for n in hits}
     stops, skipped = [], []
     # positive tabindex values come first, lowest first; everything else follows in source order
     order = sorted(root.walk(), key=lambda n: max(R.tabindex(n) or 0, 0) or 1 << 20)
@@ -168,19 +162,6 @@ def conformance(findings):
         out.append({"sc": sc, "name": name, "level": level, "status": status, "pages": sorted({f["path"] for f in fs}),
                     "rules": sorted({f["rule"] for f in fs})})
     return out
-
-
-def lens_html(html):
-    """The page source with data-n on every start tag (the parser's node number), so the demo can
-    point at the exact element a finding is about."""
-    n = [0]
-
-    def tag(m):
-        n[0] += 1
-        t = m.group(0)
-        end = "/>" if t.endswith("/>") else ">"
-        return t[: -len(end)] + f' data-n="{n[0]}"' + end
-    return re.sub(r"<(?!/|!)[a-zA-Z][^>]*>", tag, html)
 
 
 def run(web=None):

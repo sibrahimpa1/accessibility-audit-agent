@@ -1,16 +1,38 @@
 """A small DOM and stylesheet model, enough to decide accessibility rules in code: every element keeps
 its exact start tag from the source (so a fix can replace it and a template fault is recognised
-on every page it appears), its attributes, its text and its computed colours."""
+on every page it appears), its attributes, its text and its computed colours. Markup is read the way
+a browser reads it: end tags people leave out are implied, and scripts, templates and noscript
+content are not part of the page. web/core.js has the same reader."""
+import html as _html
 import re
-from html.parser import HTMLParser
+from html.entities import name2codepoint
 
 VOID = {"meta", "link", "img", "input", "br", "hr", "source", "track", "area", "col", "wbr", "base", "embed", "param"}
+RAW = {"script", "style", "template", "noscript", "iframe", "noembed", "noframes", "xmp"}  # their content is not markup on the page
+RCDATA = {"title", "textarea"}  # text only, with entities
+SILENT = RAW | {"option", "title"}
+ENDS_P = set("address article aside blockquote details dialog div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 "
+             "header hgroup hr main menu nav ol p pre section table ul".split())
+TABLE = {"table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption"}
+CELL = {"td", "th", "caption"}
 MAX_DEPTH = 256  # like browsers, elements nested deeper than this are attached at the limit
+
+TAG = re.compile(r"<([a-zA-Z][^\s/>]*)((?:[^>=]+|=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)?)*)")
+END = re.compile(r"</([a-zA-Z][^\s/>]*)[^>]*>")
+ATTR = re.compile(r"([^\s/>=][^\s/>=]*)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]*))?")
+ENTITY = re.compile(r"&(?:#([0-9]+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));")
+CLOSE = {t: re.compile(rf"</{t}(?=[\s/>])", re.I | re.A) for t in RAW | RCDATA}
+
+
+def unescape(s):
+    """Character references with their semicolon; an unknown name stays as it was typed."""
+    return ENTITY.sub(lambda m: m.group(0) if m.group(3) and m.group(3) not in name2codepoint and m.group(3) != "apos"
+                      else _html.unescape(m.group(0)), s) if "&" in s else s
 
 
 class Node:
-    def __init__(self, tag, attrs, raw, parent, line):
-        self.tag, self.attrs, self.raw, self.parent, self.line = tag, dict(attrs), raw, parent, line
+    def __init__(self, tag, attrs, raw, parent, at=0):
+        self.tag, self.attrs, self.raw, self.parent, self.at = tag, attrs, raw, parent, at
         self.children, self.text = [], ""
         self.idx = 0
 
@@ -33,46 +55,121 @@ class Node:
             yield from c.walk()
 
     def all_text(self):
-        return " ".join(" ".join([self.text] + [c.all_text() for c in self.children]).split())
+        return " ".join(" ".join([self.text] + [c.all_text() for c in self.children if c.tag not in RAW]).split())
 
 
-class _Builder(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.root = Node("#root", {}, "", None, 0)
-        self.cur, self.n, self.depth = self.root, 0, 0
-
-    def handle_starttag(self, tag, attrs):
-        node = Node(tag, attrs, self.get_starttag_text(), self.cur, self.getpos()[0])
-        self.n += 1
-        node.idx = self.n
-        self.cur.children.append(node)
-        if tag not in VOID and self.depth < MAX_DEPTH:
-            self.cur = node
-            self.depth += 1
-
-    def handle_startendtag(self, tag, attrs):
-        # HTML ignores the slash on anything but void and SVG elements; closing here suits both
-        before, depth = self.cur, self.depth
-        self.handle_starttag(tag, attrs)
-        self.cur, self.depth = before, depth
-
-    def handle_endtag(self, tag):
-        n, up = self.cur, 1
-        while n is not None and n.tag != tag:
-            n, up = n.parent, up + 1
-        if n is not None and n.parent is not None:
-            self.cur = n.parent
-            self.depth -= up
-
-    def handle_data(self, data):
-        self.cur.text += data
+def _implied(cur, tag):
+    """The open element that the start of `tag` ends by itself (a <li> ends the last <li>), or None."""
+    def up(find, stop):
+        n = cur
+        while n is not None and n.tag not in stop:
+            if n.tag in find:
+                return n
+            n = n.parent
+        return None
+    if tag == "li":
+        hit = up({"li"}, {"ul", "ol", "menu"} | CELL)
+    elif tag in ("dt", "dd"):
+        hit = up({"dt", "dd"}, {"dl"} | CELL)
+    elif tag in ("option", "optgroup"):
+        hit = up({"option"} if tag == "option" else {"option", "optgroup"}, {"select", "datalist"})
+        if tag == "optgroup" and hit is not None and hit.parent.tag == "optgroup":
+            hit = hit.parent
+    elif tag in ("td", "th"):
+        hit = up({"td", "th"}, {"tr", "table"})
+    elif tag == "tr":
+        hit = up({"tr"}, {"table"})
+    elif tag in ("thead", "tbody", "tfoot"):
+        hit = up({"thead", "tbody", "tfoot"}, {"table"})
+        if hit is None:
+            hit = up({"tr"}, {"table"})
+    elif tag in ("a", "button"):
+        hit = up({tag}, CELL)
+    else:
+        hit = None
+    if hit is None and tag in ENDS_P:
+        hit = up({"p"}, CELL | {"button", "table", "object", "svg"})
+    return hit
 
 
 def parse(html):
-    b = _Builder()
-    b.feed(html)
-    return b.root
+    root = Node("#root", {}, "", None)
+    cur, n, depth, i, size, foreign = root, 0, 0, 0, len(html), None
+    if html[:1] == "\ufeff":
+        i = 1
+    while i < size:
+        lt = html.find("<", i)
+        if lt < 0:
+            cur.text += unescape(html[i:])
+            break
+        if lt > i:
+            cur.text += unescape(html[i:lt])
+        i = lt
+        if html.startswith("<!--", i):
+            if html.startswith(("<!-->", "<!--->"), i):
+                i = html.find(">", i) + 1
+                continue
+            e = html.find("-->", i + 4)
+            i = size if e < 0 else e + 3
+            continue
+        nxt = html[i + 1:i + 2]
+        if nxt in ("!", "?") or (nxt == "/" and not re.match(r"[a-zA-Z]", html[i + 2:i + 3])):
+            e = html.find(">", i)
+            i = size if e < 0 else e + 1
+            continue
+        if nxt == "/":
+            m = END.match(html, i)
+            if not m:
+                break
+            i, tag = m.end(), m.group(1).lower()
+            x, up = cur, 1
+            leaves = False
+            while x is not None and x.tag != tag:
+                leaves = leaves or x is foreign
+                if x.tag in CELL and tag not in TABLE:
+                    x = None  # a stray end tag in a cell can't close what is around the table
+                    break
+                x, up = x.parent, up + 1
+            if x is not None and x.parent is not None:
+                cur, depth = x.parent, depth - up
+                if leaves or foreign is x:
+                    foreign = None
+            continue
+        m = TAG.match(html, i)
+        if not m:
+            cur.text += "<"
+            i += 1
+            continue
+        if html[m.end():m.end() + 1] != ">":
+            break  # the page ends inside a tag
+        i, tag, body = m.end() + 1, m.group(1).lower(), m.group(2)
+        attrs = {}
+        for a in ATTR.finditer(body):
+            k, v = a.group(1).lower(), a.group(2)
+            if k not in attrs:  # the first one counts, as in browsers
+                attrs[k] = v if v is None else unescape(v[1:-1] if v[:1] in ("'", '"') and v[-1:] == v[:1] and len(v) > 1 else v)
+        shut = None if foreign else _implied(cur, tag)
+        if shut is not None:
+            while cur is not shut:
+                cur, depth = cur.parent, depth - 1
+            cur, depth = cur.parent, depth - 1
+        node = Node(tag, attrs, html[lt:i], cur, lt)
+        n += 1
+        node.idx = n
+        cur.children.append(node)
+        if not foreign and tag in CLOSE:
+            m = CLOSE[tag].search(html, i)
+            end = m.start() if m else size
+            node.text = unescape(html[i:end]) if tag in RCDATA else html[i:end]
+            e = html.find(">", end)
+            i = size if e < 0 else e + 1
+            continue
+        closed = tag in VOID or ((foreign or tag in ("svg", "math")) and body.rstrip().endswith("/"))
+        if not closed and depth < MAX_DEPTH:
+            cur, depth = node, depth + 1
+            if tag in ("svg", "math") and not foreign:
+                foreign = node
+    return root
 
 
 # --- stylesheet ---------------------------------------------------------------------------------
@@ -80,7 +177,10 @@ def parse(html):
 UA_SIZE = {"h1": 2.0, "h2": 1.5, "h3": 1.17, "h5": 0.83, "h6": 0.67, "small": 0.8333}
 UA_BOLD = {"h1", "h2", "h3", "h4", "h5", "h6", "b", "strong", "th"}
 SIZE_WORDS = {"xx-small": 9, "x-small": 10, "small": 13, "medium": 16, "large": 18, "x-large": 24, "xx-large": 32}
-UNSET = {"inherit", "initial", "unset", "revert", "transparent", "none", ""}
+UNSET = {"inherit", "initial", "unset", "revert", "currentcolor", ""}
+
+
+TOKEN = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|[{};]", re.S)
 
 
 class Props(dict):
@@ -89,43 +189,84 @@ class Props(dict):
 
 
 def _blocks(css):
-    """(prelude, body) for every top-level block, with balanced braces, so an @media block is one item."""
-    out, depth, start, pre = [], 0, 0, ""
-    for i, ch in enumerate(css):
+    """(prelude, body, start, end) for every top-level block, with balanced braces, so an @media block
+    is one item. A brace inside quotes (content:"}") is text."""
+    out, depth, start, first, pre = [], 0, 0, 0, ""
+    for m in TOKEN.finditer(css):
+        ch, i = m.group(0), m.start()
         if ch == "{":
             if depth == 0:
-                pre, start = css[start:i], i + 1
+                pre, first, start = css[start:i], start, i + 1
             depth += 1
         elif ch == "}" and depth:
             depth -= 1
             if depth == 0:
-                out.append((pre.strip(), css[start:i]))
+                out.append((pre.strip(), css[start:i], first + len(pre) - len(pre.lstrip()), i + 1))
                 start = i + 1
         elif ch == ";" and depth == 0:
             start = i + 1  # @import and @charset end here
     return out
 
 
+def _clean(css):
+    """Comments blanked out, so every position still points at the source."""
+    return re.sub(r"/\*.*?(?:\*/|$)", lambda m: " " * len(m.group(0)), css, flags=re.S)
+
+
+def selectors(prelude):
+    return [" ".join(s.replace(">", " > ").split()) for s in prelude.split(",")]
+
+
+def _own(body):
+    """The block's own declarations, without rules nested in it."""
+    while "{" in body:
+        cut = re.sub(r"[^;{}]*\{[^{}]*\}?", "", body)
+        if cut == body:
+            break
+        body = cut
+    return body
+
+
+def locate(css, sel, prop):
+    """The source text of the last block for this selector that sets `prop`, or None."""
+    found = None
+    for pre, body, a, b in _blocks(_clean(css)):
+        if not pre.startswith("@") and sel in selectors(pre) and re.search(rf"(?<![\w-]){prop}\s*:", _own(body), re.I):
+            found = css[a:b]
+    return found
+
+
+def _declare(props, decl):
+    """Adds one declaration. A shorthand also sets the longhands the rules look at."""
+    k, v = decl.split(":", 1)
+    k, v = k.strip().lower(), v.strip()
+    if k == "background-color":
+        k = "background"
+    elif k == "background":
+        props["background-image"] = "none"
+    elif k == "font":
+        size = re.search(r"(?:^|\s)(\d*\.?\d+(?:px|rem|em|%|pt)|(?:xx?-)?(?:small|large)|medium)(?=[\s/]|$)", v, re.I)
+        if size:
+            heavy = re.search(r"(?:^|\s)(bold|bolder|[1-9]00)\s", v[:size.start(1)] + " ", re.I)
+            props["font-size"], props["font-weight"] = size.group(1), heavy.group(1) if heavy else "normal"
+    props[k] = v
+
+
 def parse_css(css):
     """Style rules in source order. Conditional blocks (@media, @supports, @font-face...) are left
     out: a rule that only applies sometimes can't decide whether the page passes."""
     rules, names = [], {}
-    for sel, body in _blocks(re.sub(r"/\*.*?\*/", "", css, flags=re.S)):
+    for sel, body, _, _ in _blocks(_clean(css)):
         if sel.startswith("@"):
             continue
         normal, strong = Props(), Props()
         strong.important = True
-        for decl in body.split(";"):
+        for decl in _own(body).split(";"):
             if ":" not in decl:
                 continue
-            k, v = decl.split(":", 1)
-            k, v = k.strip().lower(), v.strip()
-            if k == "background-color":
-                k = "background"
-            m = re.search(r"\s*!\s*important$", v, re.I)
-            (strong if m else normal)[k] = v[:m.start()] if m else v
-        for s in sel.split(","):
-            s = " ".join(s.replace(">", " > ").split())
+            m = re.search(r"\s*!\s*important\s*$", decl, re.I)
+            _declare(strong if m else normal, decl[:m.start()] if m else decl)
+        for s in selectors(sel):
             if s in (":root", "html"):
                 names.update({k: v for k, v in normal.items() if k.startswith("--")})
             if normal or not strong:
@@ -143,8 +284,35 @@ def parse_css(css):
     return rules
 
 
+def sheet(root, css):
+    """The rules that apply to one page: the stylesheet and then the page's own <style> elements."""
+    if getattr(root, "_sheet", None) is None or root._sheet[0] != css:
+        own = [n.text for n in root.walk() if n.tag == "style" and (n.get("media") or "all").strip().lower() in ("all", "screen", "")]
+        root._sheet = (css, parse_css("\n".join([css] + own)))
+    return root._sheet[1]
+
+
 SIMPLE = re.compile(r"([a-zA-Z][a-zA-Z0-9-]*|\*)?((?:[.#][\w-]+|\[[^\]]+\])*)")
-PART = re.compile(r"([.#])([\w-]+)|\[([\w-]+)(?:=[\"']?([^\"'\]]*)[\"']?)?\]")
+PART = re.compile(r"([.#])([\w-]+)|\[([^\]]*)\]")
+TEST = re.compile(r"\s*([\w-]+)\s*(?:([~|^$*]?=)\s*(?:\"([^\"]*)\"|'([^']*)'|([\w-]+))\s*)?")
+
+
+def _attr(node, test):
+    """One [attribute] test. One this model doesn't know matches nothing."""
+    m = TEST.fullmatch(test)
+    if not m or m.group(1).lower() not in node.attrs:
+        return False
+    if not m.group(2):
+        return True
+    have, op = node.attrs[m.group(1).lower()] or "", m.group(2)
+    want = next(g for g in m.groups()[2:] if g is not None)
+    if op == "=":
+        return have == want
+    if op == "|=":
+        return have == want or have.startswith(want + "-")
+    if op == "~=":
+        return want in have.split()
+    return bool(want) and (have.startswith(want) if op == "^=" else have.endswith(want) if op == "$=" else want in have)
 
 
 def _matches(node, simple):
@@ -154,13 +322,13 @@ def _matches(node, simple):
         return False
     if m.group(1) and m.group(1) != "*" and node.tag != m.group(1).lower():
         return False
-    for kind, name, attr, val in PART.findall(m.group(2) or ""):
+    for kind, name, test in PART.findall(m.group(2) or ""):
         if kind == ".":
             ok = name in node.classes()
         elif kind == "#":
             ok = node.attrs.get("id") == name
         else:
-            ok = attr in node.attrs and (not val or node.attrs[attr] == val)
+            ok = _attr(node, test)
         if not ok:
             return False
     return True
@@ -187,21 +355,29 @@ def selector_matches(node, sel):
 
 
 def specificity(sel):
+    sel = re.sub(r"\[[^\]]*\]", "[", sel)
     return (len(re.findall(r"#[\w-]+", sel)), len(re.findall(r"\.[\w-]+|\[", sel)), len(re.findall(r"(?:^|[\s>])[a-zA-Z]", sel)))
 
 
 def own_style(node, rules):
     """This element's declarations after the cascade: importance, then specificity, then order."""
+    kept = getattr(node, "_own", None)
+    if kept is None or kept[0] is not rules:
+        kept = node._own = (rules, _cascade(node, rules))
+    return kept[1]
+
+
+def _cascade(node, rules):
     hits = [((props.important if isinstance(props, Props) else False), specificity(sel), i, sel, props)
             for i, (sel, props) in enumerate(rules) if ":" not in sel and selector_matches(node, sel)]
     out = {}
     for _, _, _, sel, props in sorted((h for h in hits if not h[0]), key=lambda h: h[:3]):
         out.update({k: (v, sel) for k, v in props.items()})
+    inline = {}
     for decl in (node.get("style") or "").split(";"):
         if ":" in decl:
-            k, v = decl.split(":", 1)
-            k = "background" if k.strip().lower() == "background-color" else k.strip().lower()
-            out[k] = (v.strip(), "style attribute")
+            _declare(inline, re.sub(r"\s*!\s*important\s*$", "", decl, flags=re.I))
+    out.update({k: (v, "style attribute") for k, v in inline.items()})
     for _, _, _, sel, props in sorted((h for h in hits if h[0]), key=lambda h: h[:3]):
         out.update({k: (v, sel) for k, v in props.items()})
     return out
@@ -223,6 +399,12 @@ def _weight(value, parent):
     return {"bold": 700, "normal": 400, "bolder": 700, "lighter": 400}.get(v) or (int(v) if re.fullmatch(r"\d{1,4}", v) else parent)
 
 
+# what a browser gives these before any stylesheet: links and form controls don't take the text colour around them
+UA_COLOR = {"a": "#0000ee", "button": "#000000", "input": "#000000", "select": "#000000", "textarea": "#000000"}
+UA_BACK = {"button": "#efefef", "input": "#ffffff", "select": "#ffffff", "textarea": "#ffffff"}
+CLEAR = {"transparent", "none"}
+
+
 def computed(node, rules):
     """Colour, background, size and weight as a browser would compute them for this element's text,
     with the selector each colour came from. A colour this model can't resolve (an image, a
@@ -238,24 +420,97 @@ def computed(node, rules):
             size = _size(st["font-size"][0], size / UA_SIZE.get(n.tag, 1.0))
         if "font-weight" in st:
             weight = _weight(st["font-weight"][0], weight)
-
-    def first(prop, default):
-        for st in styles:
-            if prop in st and st[prop][0].strip().lower() not in UNSET:
-                return (parse_colour(st[prop][0]), st[prop][1])
-        return (default, "browser default")
-    return {"color": first("color", "#000000"), "background": first("background", "#ffffff"), "size": size, "weight": weight}
+    fg, bg = ("#000000", "browser default"), ("#ffffff", "browser default")
+    for n, st in zip(chain, styles):
+        v = st["color"][0].strip().lower() if "color" in st else None
+        if v is not None and v not in UNSET:
+            fg = (parse_colour(v), st["color"][1])
+            break
+        if v is None and n.tag in UA_COLOR and (n.tag != "a" or n.get("href") is not None):
+            fg = (UA_COLOR[n.tag], "browser default")
+            break
+    for n, st in zip(chain, styles):
+        v = st["background"][0].strip().lower() if "background" in st else None
+        if st.get("background-image", ("none",))[0].strip().lower() not in CLEAR | UNSET:
+            bg = (None, st["background-image"][1])
+            break
+        if v is not None and v not in UNSET | CLEAR:
+            bg = (parse_colour(v), st["background"][1])
+            break
+        if v is None and n.tag in UA_BACK:
+            bg = (UA_BACK[n.tag], "browser default")
+            break
+    if any(st.get("opacity", ("1",))[0].strip() not in ("1", "1.0", "100%") for st in styles):
+        fg = (None, fg[1])
+    return {"color": fg, "background": bg, "size": size, "weight": weight}
 
 
 def rendered(node, rules):
+    seen = None
     for n in [node] + list(node.ancestors()):
-        if "hidden" in n.attrs or own_style(n, rules).get("display", ("",))[0].strip() == "none":
+        st = own_style(n, rules)
+        if "hidden" in n.attrs or st.get("display", ("",))[0].strip().lower() == "none":
             return False
-    return True
+        if seen is None and st.get("visibility", ("",))[0].strip().lower() in ("visible", "hidden", "collapse"):
+            seen = st["visibility"][0].strip().lower()
+    return seen in (None, "visible")
 
 
-def pseudo_rules(rules, pseudo):
-    return [(s, p) for s, p in rules if s.endswith(":" + pseudo)]
+def length(value):
+    """A length in px, or None when it depends on something else (%, auto, calc)."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?|\.\d+)(px|rem|em|pt)?", (value or "").strip().lower())
+    if not m or (m.group(2) is None and float(m.group(1))):
+        return None
+    return float(m.group(1)) * {"px": 1, "rem": 16, "em": 16, "pt": 4 / 3, None: 1}[m.group(2)]
+
+
+def visually_hidden(node, rules):
+    """Text that is only there for screen readers."""
+    for n in [node] + list(node.ancestors()):
+        if {"sr-only", "visually-hidden", "screen-reader-text"} & set(n.classes()):
+            return True
+        st = own_style(n, rules)
+        if st.get("position", ("",))[0].strip().lower() in ("absolute", "fixed") and (
+                "clip" in st or "clip-path" in st or length(st.get("width", ("",))[0]) == 1):
+            return True
+    return False
+
+
+OFF = re.compile(r"(?:none|0(?:px)?)(?:\s.*)?", re.S)
+SHOWS = ("box-shadow", "border", "border-color", "border-bottom", "background", "text-decoration")
+
+
+def _ring(props):
+    """True when these declarations take the focus outline away, False when they show something, None when they do neither."""
+    if any(k in props and props[k].strip().lower() not in ("none", "0", "transparent", "") for k in SHOWS):
+        return False
+    if "outline" in props:
+        return bool(OFF.fullmatch(props["outline"].strip().lower()))
+    if props.get("outline-style", "").strip().lower() == "none" or (props.get("outline-width") and length(props["outline-width"]) == 0):
+        return True
+    return None
+
+
+def lost_focus(root, rules, focusable):
+    """[(selector, elements)] where the stylesheet removes the focus outline and nothing takes its place."""
+    offs, shows = [], []
+    for sel, props in rules:
+        base, on = re.subn(r":focus(?:-visible)?$", "", sel)
+        if ":" in base:
+            continue
+        ring = _ring(props) if on else True if _ring({k: v for k, v in props.items() if k not in SHOWS}) else None
+        if ring is not None:
+            (offs if ring else shows).append((sel, base if base and not base.endswith((" ", ">")) else base + "*"))
+    if not offs:
+        return []
+    stops = [n for n in root.walk() if focusable(n)]
+    kept = {n.idx for n in stops if any(selector_matches(n, b) for _, b in shows)}
+    out = []
+    for sel, base in offs:
+        hits = [n for n in stops if n.idx not in kept and selector_matches(n, base)]
+        if hits:
+            out.append((sel, hits))
+    return out
 
 
 # --- colour -------------------------------------------------------------------------------------

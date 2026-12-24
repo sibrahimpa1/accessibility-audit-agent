@@ -217,16 +217,17 @@ def load_dir(folder):
         dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
         for name in sorted(files):
             p = Path(base) / name
-            if p.suffix not in (".html", ".css") or root not in p.resolve().parents:
+            if p.suffix.lower() not in (".html", ".htm", ".css") or root not in p.resolve().parents:
                 continue
             if p.stat().st_size > MAX_FILE:
                 raise ValueError(f"{p.relative_to(root)} is larger than {MAX_FILE:,} bytes")
             text = p.read_text(encoding="utf-8", errors="replace")
-            if p.suffix == ".css":
+            if p.suffix.lower() == ".css":
                 css.append(text)
                 continue
             rel = "/" + p.relative_to(root).with_suffix("").as_posix()
-            pages[re.sub(r"(^|/)index$", "", rel) or "/"] = text
+            rel = re.sub(r"(^|/)index$", "", rel) or "/"
+            pages[rel if rel not in pages else "/" + p.relative_to(root).as_posix()] = text  # about.html next to about/index.html
     if not pages:
         raise ValueError(f"no .html files in {folder}")
     return {"pages": pages, "css": "\n".join(css)}

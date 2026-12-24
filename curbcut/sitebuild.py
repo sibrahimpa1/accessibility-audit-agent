@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import re
+from html.entities import name2codepoint
 from pathlib import Path
 from urllib.parse import quote
 
@@ -78,7 +79,7 @@ def tables():
     """Everything the browser engine needs that isn't code, written from the Python modules."""
     return {"rules": {k: list(v) for k, v in R.RULES.items()}, "people": R.PEOPLE, "journey": [list(j) for j in S.JOURNEY], "criteria": R.CRITERIA,
             "wcag": [list(w) for w in report.WCAG], "new22": sorted(report.NEW_IN_22), "grounds": {k: list(v) for k, v in X.GROUNDS.items()},
-            "videos": S.VIDEOS, "order": list(S.PAGES), "domain": S.DOMAIN, "brand": S.BRAND}
+            "videos": S.VIDEOS, "order": list(S.PAGES), "domain": S.DOMAIN, "brand": S.BRAND, "entities": name2codepoint}
 
 
 # Where the interactive demo starts, on the day of the audit: one exception waiting for the client and

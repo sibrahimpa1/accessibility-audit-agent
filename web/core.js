@@ -21,95 +21,153 @@
   const g = x => String(+(+x).toPrecision(6)); // Python's :g
 
   // ---- dom.py -----------------------------------------------------------------------------------
-  const VOID = new Set("meta link img input br hr source track area col wbr base embed param".split(" "));
+  const set = s => new Set(s.split(" "));
+  const VOID = set("meta link img input br hr source track area col wbr base embed param"), RAW = set("script style template noscript iframe noembed noframes xmp"), RCDATA = set("title textarea");
+  const SILENT = new Set([...RAW, "option", "title"]), CELL = set("td th caption"), TABLE = set("table thead tbody tfoot tr td th caption");
+  const ENDS_P = set("address article aside blockquote details dialog div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section table ul");
   const MAX_DEPTH = 256;
-  const ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", copy: "©", pound: "£", euro: "€", hellip: "…", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘", ldquo: "“", rdquo: "”", times: "×", minus: "−" };
-  const unescape = s => s.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|(\w+));/g, (m, d, h, n) => d ? String.fromCodePoint(+d) : h ? String.fromCodePoint(parseInt(h, 16)) : n in ENT ? ENT[n] : m);
+  const CP1252 = [8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143, 144, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376];
+  function codepoint(n) {
+    if (n === 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) return "\ufffd";
+    if (n >= 0x80 && n <= 0x9f) return String.fromCodePoint(CP1252[n - 0x80]);
+    if ((n < 32 && ![9, 10, 12, 13].includes(n)) || n === 127 || (n >= 0xfdd0 && n <= 0xfdef) || (n & 0xfffe) === 0xfffe) return "";
+    return String.fromCodePoint(n);
+  }
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const unescape = s => s.replace(/&(?:#([0-9]+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/g, (m, d, h, n) => d ? codepoint(+d) : h ? codepoint(parseInt(h, 16)) : n === "apos" ? "'" : has(K.entities, n) ? String.fromCodePoint(K.entities[n]) : m);
   function mk(tag, attrs, raw, parent) { return { tag, attrs, raw, parent, children: [], text: "", idx: 0 }; }
   const get = (n, k) => (k in n.attrs ? n.attrs[k] : null);
   const classes = n => (n.attrs.class || "").split(/\s+/).filter(Boolean);
   function ancestors(n) { const o = []; for (let a = n.parent; a; a = a.parent) o.push(a); return o; }
   function walk(n) { const o = []; (function go(x) { o.push(x); x.children.forEach(go); })(n); return o; }
-  const allText = n => squash([n.text].concat(n.children.map(allText)).join(" "));
+  const allText = n => squash([n.text].concat(n.children.filter(c => !RAW.has(c.tag)).map(allText)).join(" "));
+  /* The open element that the start of `tag` ends by itself (a <li> ends the last <li>). */
+  function implied(cur, tag) {
+    const up = (find, stop) => { for (let n = cur; n && !stop.has(n.tag); n = n.parent) if (find.has(n.tag)) return n; return null; };
+    let hit = null;
+    if (tag === "li") hit = up(set("li"), set("ul ol menu td th caption"));
+    else if (tag === "dt" || tag === "dd") hit = up(set("dt dd"), set("dl td th caption"));
+    else if (tag === "option") hit = up(set("option"), set("select datalist"));
+    else if (tag === "optgroup") { hit = up(set("option optgroup"), set("select datalist")); if (hit && hit.parent.tag === "optgroup") hit = hit.parent; }
+    else if (tag === "td" || tag === "th") hit = up(set("td th"), set("tr table"));
+    else if (tag === "tr") hit = up(set("tr"), set("table"));
+    else if (tag === "thead" || tag === "tbody" || tag === "tfoot") hit = up(set("thead tbody tfoot"), set("table")) || up(set("tr"), set("table"));
+    else if (tag === "a" || tag === "button") hit = up(set(tag), CELL);
+    if (!hit && ENDS_P.has(tag)) hit = up(set("p"), set("td th caption button table object svg"));
+    return hit;
+  }
   function parse(html) {
     const rootNode = mk("#root", Object.create(null), "", null);
-    let cur = rootNode, n = 0, depth = 0, i = 0;
-    const tagRe = /<([a-zA-Z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/y, endRe = /<\/([a-zA-Z][^\s>]*)[^>]*>/y;
+    let cur = rootNode, n = 0, depth = 0, i = html[0] === "\ufeff" ? 1 : 0, foreign = null;
+    const tagRe = /<([a-zA-Z][^\s/>]*)((?:[^>=]+|=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)?)*)/y, endRe = /<\/([a-zA-Z][^\s/>]*)[^>]*>/y;
     while (i < html.length) {
       const lt = html.indexOf("<", i);
       if (lt < 0) { cur.text += unescape(html.slice(i)); break; }
       if (lt > i) cur.text += unescape(html.slice(i, lt));
       i = lt;
-      if (html.startsWith("<!--", i)) { const e = html.indexOf("-->", i + 4); i = e < 0 ? html.length : e + 3; continue; }
-      if (html[i + 1] === "!" || html[i + 1] === "?") { const e = html.indexOf(">", i); i = e < 0 ? html.length : e + 1; continue; }
-      endRe.lastIndex = i;
-      let m = endRe.exec(html);
-      if (m) {
+      if (html.startsWith("<!--", i)) {
+        if (html.startsWith("<!-->", i) || html.startsWith("<!--->", i)) { i = html.indexOf(">", i) + 1; continue; }
+        const e = html.indexOf("-->", i + 4); i = e < 0 ? html.length : e + 3; continue;
+      }
+      const nxt = html[i + 1];
+      if (nxt === "!" || nxt === "?" || (nxt === "/" && !/[a-zA-Z]/.test(html[i + 2] || ""))) { const e = html.indexOf(">", i); i = e < 0 ? html.length : e + 1; continue; }
+      if (nxt === "/") {
+        endRe.lastIndex = i;
+        const m = endRe.exec(html); if (!m) break;
         i = endRe.lastIndex;
-        let x = cur, up = 1;
-        while (x && x.tag !== m[1].toLowerCase()) { x = x.parent; up++; }
-        if (x && x.parent) { cur = x.parent; depth -= up; }
+        const tag = m[1].toLowerCase(); let x = cur, up = 1, leaves = false;
+        while (x && x.tag !== tag) { leaves = leaves || x === foreign; if (CELL.has(x.tag) && !TABLE.has(tag)) { x = null; break; } x = x.parent; up++; }
+        if (x && x.parent) { cur = x.parent; depth -= up; if (leaves || foreign === x) foreign = null; }
         continue;
       }
       tagRe.lastIndex = i;
-      m = tagRe.exec(html);
+      let m = tagRe.exec(html);
       if (!m) { cur.text += "<"; i++; continue; }
-      i = tagRe.lastIndex;
-      const tag = m[1].toLowerCase(), attrs = Object.create(null), selfClose = /\/\s*$/.test(m[2]);
-      for (const a of m[2].matchAll(/([^\s/>=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?/g)) {
-        attrs[a[1].toLowerCase()] = a[2] == null ? null : unescape(/^["']/.test(a[2]) ? a[2].slice(1, -1) : a[2]);
+      if (html[tagRe.lastIndex] !== ">") break; // the page ends inside a tag
+      i = tagRe.lastIndex + 1;
+      const tag = m[1].toLowerCase(), body = m[2], attrs = Object.create(null);
+      for (const a of body.matchAll(/([^\s/>=][^\s/>=]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?/g)) {
+        const k = a[1].toLowerCase(), v = a[2];
+        if (!(k in attrs)) attrs[k] = v == null ? null : unescape(v.length > 1 && /^["']/.test(v) && v.endsWith(v[0]) ? v.slice(1, -1) : v);
       }
-      const node = mk(tag, attrs, m[0], cur);
+      const shut = foreign ? null : implied(cur, tag);
+      if (shut) { while (cur !== shut) { cur = cur.parent; depth--; } cur = cur.parent; depth--; }
+      const node = mk(tag, attrs, html.slice(lt, i), cur);
       node.idx = ++n; node.at = lt;
       cur.children.push(node);
-      if (!VOID.has(tag) && !selfClose && depth < MAX_DEPTH) { cur = node; depth++; }
-      if ((tag === "script" || tag === "style") && !selfClose) {
-        const e = html.toLowerCase().indexOf("</" + tag, i), end = e < 0 ? html.length : e;
-        cur.text += html.slice(i, end); i = end;
+      if (!foreign && (RAW.has(tag) || RCDATA.has(tag))) {
+        const re = new RegExp("</" + tag + "(?=[\\s/>])", "gi"); re.lastIndex = i; m = re.exec(html);
+        const end = m ? m.index : html.length, e = html.indexOf(">", end);
+        node.text = RCDATA.has(tag) ? unescape(html.slice(i, end)) : html.slice(i, end);
+        i = e < 0 ? html.length : e + 1;
+        continue;
       }
+      const closed = VOID.has(tag) || ((foreign || tag === "svg" || tag === "math") && body.trimEnd().endsWith("/"));
+      if (!closed && depth < MAX_DEPTH) { cur = node; depth++; if (!foreign && (tag === "svg" || tag === "math")) foreign = node; }
     }
     return rootNode;
   }
 
-  /* The page with each element's number on it, for the frame. Event handlers become inert data. */
+  /* The page with each element's number on it, for the frame. Event handlers become inert data, and
+     nothing on the page may load another page into the frame. */
   function numbered(html) {
     let out = "", at = 0;
     walk(parse(html)).slice(1).forEach(n => {
       const end = n.at + n.raw.length;
-      out += html.slice(at, n.at) + n.raw.replace(/^<([^\s/>]+)/, `<$1 data-n="${n.idx}"`).replace(/\son(\w+)\s*=/gi, " data-on$1=");
+      out += html.slice(at, n.at) + (n.tag === "base" || (n.tag === "meta" && get(n, "http-equiv") !== null) ? "" : n.raw.replace(/^<([^\s/>]+)/, `<$1 data-n="${n.idx}"`).replace(/([\s/"'])on(\w+)(?=\s*=)/gi, "$1data-on$2"));
       at = end;
     });
     return out + html.slice(at);
   }
 
-  const UA_SIZE = { h1: 2, h2: 1.5, h3: 1.17, h5: 0.83, h6: 0.67, small: 0.8333 };
+  const UA_SIZE = Object.assign(Object.create(null), { h1: 2, h2: 1.5, h3: 1.17, h5: 0.83, h6: 0.67, small: 0.8333 });
   const UA_BOLD = new Set("h1 h2 h3 h4 h5 h6 b strong th".split(" "));
-  const SIZE_WORDS = { "xx-small": 9, "x-small": 10, small: 13, medium: 16, large: 18, "x-large": 24, "xx-large": 32 };
-  const UNSET = new Set(["inherit", "initial", "unset", "revert", "transparent", "none", ""]);
+  const SIZE_WORDS = Object.assign(Object.create(null), { "xx-small": 9, "x-small": 10, small: 13, medium: 16, large: 18, "x-large": 24, "xx-large": 32 });
+  const UNSET = new Set(["inherit", "initial", "unset", "revert", "currentcolor", ""]), CLEAR = new Set(["transparent", "none"]);
+  const clean = css => css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, m => " ".repeat(m.length));
+  const selectors = pre => pre.split(",").map(s => squash(s.replace(/>/g, " > ")));
+  function own(body) { while (body.includes("{")) { const cut = body.replace(/[^;{}]*\{[^{}]*\}?/g, ""); if (cut === body) break; body = cut; } return body; }
   function blocks(css) {
-    const out = []; let depth = 0, start = 0, pre = "";
-    for (let i = 0; i < css.length; i++) {
-      const ch = css[i];
-      if (ch === "{") { if (depth === 0) { pre = css.slice(start, i); start = i + 1; } depth++; }
-      else if (ch === "}" && depth) { depth--; if (depth === 0) { out.push([pre.trim(), css.slice(start, i)]); start = i + 1; } }
+    const out = []; let depth = 0, start = 0, first = 0, pre = "";
+    for (const m of css.matchAll(/"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|[{};]/g)) {
+      const ch = m[0], i = m.index;
+      if (ch === "{") { if (depth === 0) { pre = css.slice(start, i); first = start; start = i + 1; } depth++; }
+      else if (ch === "}" && depth) { depth--; if (depth === 0) { out.push([pre.trim(), css.slice(start, i), first + pre.length - pre.trimStart().length, i + 1]); start = i + 1; } }
       else if (ch === ";" && depth === 0) start = i + 1;
     }
     return out;
   }
+  /* The source text of the last block for this selector that sets `prop`. */
+  function locate(css, sel, prop) {
+    let found = null; const re = new RegExp("(?<![\\w-])" + prop + "\\s*:", "i");
+    blocks(clean(css)).forEach(([pre, body, a, b]) => { if (!pre.startsWith("@") && selectors(pre).includes(sel) && re.test(own(body))) found = css.slice(a, b); });
+    return found;
+  }
+  /* Adds one declaration. A shorthand also sets the longhands the rules look at. */
+  function declare(props, decl) {
+    const c = decl.indexOf(":"); let k = decl.slice(0, c).trim().toLowerCase(); const v = decl.slice(c + 1).trim();
+    if (k === "background-color") k = "background";
+    else if (k === "background") props["background-image"] = "none";
+    else if (k === "font") {
+      const size = /(?:^|\s)(\d*\.?\d+(?:px|rem|em|%|pt)|(?:xx?-)?(?:small|large)|medium)(?=[\s/]|$)/i.exec(v);
+      if (size) {
+        const heavy = /(?:^|\s)(bold|bolder|[1-9]00)\s/i.exec(v.slice(0, size.index + size[0].length - size[1].length) + " ");
+        props["font-size"] = size[1]; props["font-weight"] = heavy ? heavy[1] : "normal";
+      }
+    }
+    props[k] = v;
+  }
   function parseCss(css) {
     const rules = [], names = {};
-    blocks(css.replace(/\/\*[\s\S]*?\*\//g, "")).forEach(([sel, body]) => {
+    blocks(clean(css)).forEach(([sel, body]) => {
       if (sel.startsWith("@")) return;
       const normal = {}, strong = {};
-      body.split(";").forEach(decl => {
-        const c = decl.indexOf(":"); if (c < 0) return;
-        let k = decl.slice(0, c).trim().toLowerCase(); const v = decl.slice(c + 1).trim();
-        if (k === "background-color") k = "background";
-        const m = /\s*!\s*important$/i.exec(v);
-        (m ? strong : normal)[k] = m ? v.slice(0, m.index) : v;
+      own(body).split(";").forEach(decl => {
+        if (!decl.includes(":")) return;
+        const m = /\s*!\s*important\s*$/i.exec(decl);
+        declare(m ? strong : normal, m ? decl.slice(0, m.index) : decl);
       });
-      sel.split(",").forEach(s => {
-        s = squash(s.replace(/>/g, " > "));
+      selectors(sel).forEach(s => {
         if (s === ":root" || s === "html") Object.keys(normal).forEach(k => { if (k.startsWith("--")) names[k] = normal[k]; });
         if (Object.keys(normal).length || !Object.keys(strong).length) rules.push({ sel: s, props: normal, important: false });
         if (Object.keys(strong).length) rules.push({ sel: s, props: strong, important: true });
@@ -122,13 +180,28 @@
     }));
     return rules;
   }
+  /* The rules that apply to one page: the stylesheet and then the page's own <style> elements. */
+  function sheet(rootNode, css, shared) {
+    const mine = walk(rootNode).filter(n => n.tag === "style" && ["all", "screen", ""].includes((get(n, "media") || "all").trim().toLowerCase())).map(n => n.text);
+    return mine.length ? parseCss([css].concat(mine).join("\n")) : shared || parseCss(css);
+  }
   const SIMPLE = /^([a-zA-Z][a-zA-Z0-9-]*|\*)?((?:[.#][\w-]+|\[[^\]]+\])*)$/;
+  function attrTest(n, test) {
+    const m = /^\s*([\w-]+)\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([\w-]+))\s*)?$/.exec(test), k = m && m[1].toLowerCase();
+    if (!m || !(k in n.attrs)) return false;
+    if (!m[2]) return true;
+    const have = n.attrs[k] || "", want = [m[3], m[4], m[5]].find(x => x !== undefined), op = m[2];
+    if (op === "=") return have === want;
+    if (op === "|=") return have === want || have.startsWith(want + "-");
+    if (op === "~=") return have.split(/\s+/).filter(Boolean).includes(want);
+    return !!want && (op === "^=" ? have.startsWith(want) : op === "$=" ? have.endsWith(want) : have.includes(want));
+  }
   function matches(n, simple) {
     const m = SIMPLE.exec(simple);
     if (!m || !simple) return false;
     if (m[1] && m[1] !== "*" && n.tag !== m[1].toLowerCase()) return false;
-    for (const p of (m[2] || "").matchAll(/([.#])([\w-]+)|\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]/g)) {
-      const ok = p[1] === "." ? classes(n).includes(p[2]) : p[1] === "#" ? n.attrs.id === p[2] : p[3] in n.attrs && (!p[4] || n.attrs[p[3]] === p[4]);
+    for (const p of (m[2] || "").matchAll(/([.#])([\w-]+)|\[([^\]]*)\]/g)) {
+      const ok = p[1] === "." ? classes(n).includes(p[2]) : p[1] === "#" ? n.attrs.id === p[2] : attrTest(n, p[3]);
       if (!ok) return false;
     }
     return true;
@@ -145,18 +218,16 @@
     return true;
   }
   const count = (s, re) => (s.match(re) || []).length;
-  const specificity = s => [count(s, /#[\w-]+/g), count(s, /\.[\w-]+|\[/g), count(s, /(?:^|[\s>])[a-zA-Z]/g)];
+  const specificity = t => { const s = t.replace(/\[[^\]]*\]/g, "["); return [count(s, /#[\w-]+/g), count(s, /\.[\w-]+|\[/g), count(s, /(?:^|[\s>])[a-zA-Z]/g)]; };
   function ownStyle(n, rules) {
     if (n._st && n._rules === rules) return n._st;
     const hits = rules.map((r, i) => ({ r, k: [specificity(r.sel), i] })).filter(h => !h.r.sel.includes(":") && selectorMatches(n, h.r.sel));
     const out = {};
     const put = h => Object.keys(h.r.props).forEach(k => { out[k] = [h.r.props[k], h.r.sel]; });
     sorted(hits.filter(h => !h.r.important), h => h.k).forEach(put);
-    (get(n, "style") || "").split(";").forEach(d => {
-      const c = d.indexOf(":"); if (c < 0) return;
-      let k = d.slice(0, c).trim().toLowerCase(); if (k === "background-color") k = "background";
-      out[k] = [d.slice(c + 1).trim(), "style attribute"];
-    });
+    const inline = {};
+    (get(n, "style") || "").split(";").forEach(d => { if (d.includes(":")) declare(inline, d.replace(/\s*!\s*important\s*$/i, "")); });
+    Object.keys(inline).forEach(k => { out[k] = [inline[k], "style attribute"]; });
     sorted(hits.filter(h => h.r.important), h => h.k).forEach(put);
     n._st = out; n._rules = rules;
     return out;
@@ -183,13 +254,60 @@
       if ("font-size" in st) size = cssSize(st["font-size"][0], size / ua);
       if ("font-weight" in st) weight = cssWeight(st["font-weight"][0], weight);
     }
-    const first = (prop, dflt) => {
-      for (const st of styles) if (prop in st && !UNSET.has(st[prop][0].trim().toLowerCase())) return [parseColour(st[prop][0]), st[prop][1]];
-      return [dflt, "browser default"];
-    };
-    return { color: first("color", "#000000"), background: first("background", "#ffffff"), size, weight };
+    const val = (st, k) => (k in st ? st[k][0].trim().toLowerCase() : null);
+    let color = ["#000000", "browser default"], background = ["#ffffff", "browser default"];
+    for (let i = 0; i < chain.length; i++) {
+      const v = val(styles[i], "color"), tag = chain[i].tag;
+      if (v !== null && !UNSET.has(v)) { color = [parseColour(v), styles[i].color[1]]; break; }
+      if (v === null && has(UA_COLOR, tag) && (tag !== "a" || get(chain[i], "href") !== null)) { color = [UA_COLOR[tag], "browser default"]; break; }
+    }
+    for (let i = 0; i < chain.length; i++) {
+      const v = val(styles[i], "background"), im = val(styles[i], "background-image"), tag = chain[i].tag;
+      if (im !== null && !CLEAR.has(im) && !UNSET.has(im)) { background = [null, styles[i]["background-image"][1]]; break; }
+      if (v !== null && !UNSET.has(v) && !CLEAR.has(v)) { background = [parseColour(v), styles[i].background[1]]; break; }
+      if (v === null && has(UA_BACK, tag)) { background = [UA_BACK[tag], "browser default"]; break; }
+    }
+    if (styles.some(st => "opacity" in st && !["1", "1.0", "100%"].includes(st.opacity[0].trim()))) color = [null, color[1]];
+    return { color, background, size, weight };
   }
-  const rendered = (n, rules) => [n].concat(ancestors(n)).every(x => !("hidden" in x.attrs) && (ownStyle(x, rules).display || [""])[0].trim() !== "none");
+  const UA_COLOR = { a: "#0000ee", button: "#000000", input: "#000000", select: "#000000", textarea: "#000000" }, UA_BACK = { button: "#efefef", input: "#ffffff", select: "#ffffff", textarea: "#ffffff" };
+  const styled = (st, k) => (k in st ? st[k][0].trim().toLowerCase() : "");
+  function rendered(n, rules) {
+    let seen = null;
+    for (let x = n; x; x = x.parent) {
+      const st = ownStyle(x, rules), vis = styled(st, "visibility");
+      if ("hidden" in x.attrs || styled(st, "display") === "none") return false;
+      if (seen === null && ["visible", "hidden", "collapse"].includes(vis)) seen = vis;
+    }
+    return seen === null || seen === "visible";
+  }
+  function length(value) {
+    const m = /^(\d+(?:\.\d+)?|\.\d+)(px|rem|em|pt)?$/.exec((value || "").trim().toLowerCase());
+    return !m || (!m[2] && parseFloat(m[1])) ? null : parseFloat(m[1]) * { px: 1, rem: 16, em: 16, pt: 4 / 3, "": 1 }[m[2] || ""];
+  }
+  const visuallyHidden = (n, rules) => [n].concat(ancestors(n)).some(x => {
+    if (classes(x).some(c => c === "sr-only" || c === "visually-hidden" || c === "screen-reader-text")) return true;
+    const st = ownStyle(x, rules);
+    return ["absolute", "fixed"].includes(styled(st, "position")) && ("clip" in st || "clip-path" in st || length(styled(st, "width")) === 1);
+  });
+  const SHOWS = ["box-shadow", "border", "border-color", "border-bottom", "background", "text-decoration"];
+  /* true: the outline goes away; false: something shows; null: neither. */
+  function ring(p, shows) {
+    if (shows.some(k => k in p && !["none", "0", "transparent", ""].includes(p[k].trim().toLowerCase()))) return false;
+    if ("outline" in p) return /^(?:none|0(?:px)?)(?:\s[\s\S]*)?$/.test(p.outline.trim().toLowerCase());
+    return (p["outline-style"] || "").trim().toLowerCase() === "none" || (p["outline-width"] && length(p["outline-width"]) === 0) ? true : null;
+  }
+  function lostFocus(rootNode, rules) {
+    const offs = [], shows = [];
+    rules.forEach(r => {
+      const base = r.sel.replace(/:focus(?:-visible)?$/, ""), on = base !== r.sel; if (base.includes(":")) return;
+      const now = on ? ring(r.props, SHOWS) : ring(r.props, []) ? true : null;
+      if (now !== null) (now ? offs : shows).push([r.sel, base && !/[ >]$/.test(base) ? base : base + "*"]);
+    });
+    if (!offs.length) return [];
+    const stopsHere = walk(rootNode).filter(focusable), kept = new Set(stopsHere.filter(n => shows.some(s => selectorMatches(n, s[1]))).map(n => n.idx));
+    return offs.map(([sel, base]) => [sel, stopsHere.filter(n => !kept.has(n.idx) && selectorMatches(n, base))]).filter(x => x[1].length);
+  }
   const NAMED = { black: "#000000", white: "#ffffff", red: "#ff0000", green: "#008000", blue: "#0000ff", gray: "#808080", grey: "#808080", silver: "#c0c0c0", navy: "#000080", teal: "#008080", maroon: "#800000", orange: "#ffa500", yellow: "#ffff00", purple: "#800080", lightgray: "#d3d3d3", lightgrey: "#d3d3d3", darkgray: "#a9a9a9", darkgrey: "#a9a9a9", dimgray: "#696969", dimgrey: "#696969", whitesmoke: "#f5f5f5" };
   const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
   const roundEven = x => { const f = Math.floor(x), d = x - f; return d < 0.5 ? f : d > 0.5 ? f + 1 : f % 2 ? f + 1 : f; };
@@ -220,12 +338,21 @@
   const RANK = { critical: 4, serious: 3, moderate: 2, minor: 1 };
   const GENERIC = new Set(["read more", "click here", "here", "more", "learn more", "find out more", "this page"]);
   function tabindex(n) { const v = (get(n, "tabindex") || "").trim(); return /^-?\d{1,5}$/.test(v) ? parseInt(v, 10) : null; }
+  const kind = n => (get(n, "type") || "").trim().toLowerCase();
+  function inactive(n) {
+    if (!NATIVE.has(n.tag)) return false;
+    let legend = false;
+    for (let a = n; a; a = a.parent) { if ("disabled" in a.attrs && (a === n || (a.tag === "fieldset" && !legend))) return true; legend = a.tag === "legend"; }
+    return false;
+  }
   function focusable(n) {
     const ti = tabindex(n);
-    if ((ti !== null && ti < 0) || (NATIVE.has(n.tag) && "disabled" in n.attrs)) return false;
+    if ((ti !== null && ti < 0) || inactive(n) || [n].concat(ancestors(n)).some(a => "inert" in a.attrs)) return false;
     if (ti !== null) return true;
-    if (n.tag === "a") return get(n, "href") !== null;
-    return NATIVE.has(n.tag) && get(n, "type") !== "hidden";
+    if (n.tag === "a" || n.tag === "area") return get(n, "href") !== null;
+    if (n.tag === "summary") return n.parent.tag === "details";
+    if ("contenteditable" in n.attrs) return (get(n, "contenteditable") || "true").toLowerCase() !== "false";
+    return NATIVE.has(n.tag) && kind(n) !== "hidden";
   }
   function name(n, rootNode) {
     const label = (get(n, "aria-label") || "").trim(); if (label) return label;
@@ -234,86 +361,105 @@
       const refs = {}; walk(rootNode).forEach(x => { const id = get(x, "id"); if (id && by.split(/\s+/).includes(id)) refs[id] = allText(x); });
       const t = by.split(/\s+/).map(i => refs[i]).filter(Boolean).join(" "); if (t) return t;
     }
-    if (n.tag === "img") return (get(n, "alt") || "").trim();
+    if (n.tag === "img" || (n.tag === "input" && kind(n) === "image")) return (get(n, "alt") || get(n, "title") || "").trim();
+    if (n.tag === "input" && ["submit", "reset", "button"].includes(kind(n))) return (get(n, "value") || { submit: "Submit", reset: "Reset" }[kind(n)] || get(n, "title") || "").trim();
     if (n.tag === "input" || n.tag === "select" || n.tag === "textarea") {
-      const id = get(n, "id");
-      if (id) { const l = walk(rootNode).find(x => x.tag === "label" && get(x, "for") === id); if (l) return allText(l); }
-      const wrap = ancestors(n).find(a => a.tag === "label");
-      return wrap ? allText(wrap) : (get(n, "title") || "").trim();
+      const id = get(n, "id"), lab = id && walk(rootNode).find(x => x.tag === "label" && get(x, "for") === id), wrap = ancestors(n).find(a => a.tag === "label");
+      return (lab ? allText(lab) : "") || (wrap ? allText(wrap) : "") || (get(n, "title") || "").trim();
     }
     const parts = [n.text];
-    walk(n).slice(1).forEach(c => parts.push(c.tag === "img" ? get(c, "alt") || "" : get(c, "aria-label") || c.text));
+    n.children.forEach(function inside(c) {
+      if (RAW.has(c.tag) || get(c, "aria-hidden") === "true") return;
+      parts.push(c.tag === "img" && !get(c, "aria-label") ? get(c, "alt") || "" : get(c, "aria-label") || c.text);
+      c.children.forEach(inside);
+    });
     return squash(parts.join(" ")) || (get(n, "title") || "").trim();
   }
-  const px = v => { const m = /^([\d.]+)px/.exec(v || ""); return m ? parseFloat(m[1]) : null; };
+  /* [width, height, selector] of a link or button as far as the stylesheet fixes them, padding included. */
+  function target(n, rules) {
+    const st = ownStyle(n, rules), val = k => styled(st, k);
+    if (n.tag === "a" && ["", "inline"].includes(val("display")) && ["", "none"].includes(val("float")) && !["absolute", "fixed"].includes(val("position"))
+      && !["flex", "inline-flex", "grid", "inline-grid"].includes(styled(ownStyle(n.parent, rules), "display"))) return [null, null, null];
+    let pad = val("padding").split(/\s+/).filter(Boolean).map(length); if (!pad.length) pad = [0];
+    const [top, right, bottom, left] = pad.length === 1 ? [pad[0], pad[0], pad[0], pad[0]] : pad.length === 2 ? [pad[0], pad[1], pad[0], pad[1]] : pad.length === 3 ? [pad[0], pad[1], pad[2], pad[1]] : pad;
+    const side = { top, right, bottom, left };
+    Object.keys(side).forEach(k => { if ("padding-" + k in st) side[k] = length(val("padding-" + k)); });
+    const size = (k, a, b) => {
+      const v = [k, "min-" + k].filter(x => x in st).map(x => length(val(x))).filter(x => x !== null);
+      if (!v.length || side[a] === null || side[b] === null) return null;
+      const around = side[a] + side[b];
+      return val("box-sizing") === "border-box" || n.tag === "button" ? Math.max(...v, around) : Math.max(...v) + around;
+    };
+    const src = ["width", "min-width", "height", "min-height"].find(k => k in st);
+    return [size("width", "left", "right"), size("height", "top", "bottom"), src ? st[src][1] : null];
+  }
+  const zoomOff = content => content.toLowerCase().split(/[,;]/).some(part => {
+    const c = part.indexOf("="), k = (c < 0 ? part : part.slice(0, c)).trim(), v = c < 0 ? "" : part.slice(c + 1).trim();
+    return (k === "user-scalable" && (v === "no" || v === "0")) || (k === "maximum-scale" && /^(\d+(\.\d*)?|\.\d+)$/.test(v) && parseFloat(v) < 2);
+  });
   const clip = (s, n) => Array.from(s).slice(0, n).join("");
-  function checkPage(path, html, cssRules) {
-    const rootNode = parse(html), rules = cssRules, all = walk(rootNode), out = [];
+  function checkPage(path, html, css, shared) {
+    const rootNode = parse(html), rules = sheet(rootNode, css, shared), all = walk(rootNode), out = [];
+    rootNode._css = rules;
     const add = (rule, node, sig, evidence, extra) => {
       const [sc, level, impact, , , people] = K.rules[rule];
       out.push(Object.assign({ rule, path, sc, level, impact, people, sig, evidence, node: node ? node.idx : 0, snippet: node ? node.raw : sig }, extra));
     };
     const htmlEl = all.find(n => n.tag === "html");
     if (htmlEl && !(get(htmlEl, "lang") || "").trim()) add("html-lang", htmlEl, htmlEl.raw, "<html> has no lang attribute");
-    const title = all.find(n => n.tag === "title");
+    else if (!htmlEl) add("html-lang", null, "<html> missing", "no <html lang> in the page", { snippet: "<html>" });
+    const title = all.find(n => n.tag === "title" && !ancestors(n).some(a => a.tag === "svg"));
     if (!title || !allText(title)) add("document-title", htmlEl, "<title> missing", "no <title> in <head>", { snippet: "<title>" });
-    all.filter(n => n.tag === "meta" && get(n, "name") === "viewport").forEach(m => {
-      const content = (get(m, "content") || "").replace(/ /g, ""), ms = /maximum-scale=([\d.]+)/.exec(content);
-      if (content.includes("user-scalable=no") || (ms && parseFloat(ms[1]) < 2)) add("meta-viewport", m, m.raw, `viewport content="${get(m, "content")}"`);
+    all.filter(n => n.tag === "meta" && (get(n, "name") || "").trim().toLowerCase() === "viewport").forEach(m => {
+      if (zoomOff(get(m, "content") || "")) add("meta-viewport", m, m.raw, `viewport content="${get(m, "content")}"`);
     });
     let last = 0;
     all.forEach(n => {
-      if (/^h[1-6]$/.test(n.tag)) {
+      if ((n.tag === "#root" && !n.text.trim()) || !rendered(n, rules)) return;
+      const chain = [n].concat(ancestors(n)), silent = chain.some(a => get(a, "aria-hidden") === "true"), plain = ["presentation", "none"].includes((get(n, "role") || "").trim().toLowerCase());
+      if (!silent && /^h[1-6]$/.test(n.tag)) {
         const lvl = +n.tag[1];
         if (last && lvl > last + 1) add("heading-order", n, n.raw + allText(n), `<${n.tag}> "${allText(n)}" follows an <h${last}>`);
         last = lvl;
       }
-      if (n.tag === "img") {
-        const alt = get(n, "alt");
-        if (alt === null) add("image-alt", n, n.raw, `${get(n, "src")} has no alt attribute`);
-        else if (/\.(jpe?g|png|gif|svg|webp)$|^(img|dsc|image)[_-]?\d+/i.test(alt.trim())) add("image-alt", n, n.raw, `alt is the file name "${alt}"`);
+      if (n.tag === "img" && !silent && !plain) {
+        const alt = "alt" in n.attrs ? get(n, "alt") || "" : null;
+        if (alt === null) { if (!name(n, rootNode)) add("image-alt", n, n.raw, `${get(n, "src") || "an image"} has no alt attribute`); }
+        else if (/\.(jpe?g|png|gif|svg|webp|avif)$|^(img|dsc|image)[_-]?\d+/i.test(alt.trim())) add("image-alt", n, n.raw, `alt is the file name "${alt}"`);
         else if (/^(image|picture|photo) of\b/i.test(alt.trim())) add("image-alt", n, n.raw, `alt starts with "${alt.trim().split(/\s+/)[0]} of", which the screen reader already says`);
       }
-      if (n.tag === "a" && get(n, "href") !== null) {
+      if (n.tag === "a" && get(n, "href") !== null && !silent) {
         const nm = name(n, rootNode);
         if (!nm) add("link-name", n, get(n, "class") ? n.raw.replace(/href="[^"]*"/g, 'href="…"') : n.raw, `link to ${get(n, "href")} has no text, alt or aria-label`);
         else if (GENERIC.has(nm.toLowerCase().replace(/^[ .]+|[ .]+$/g, ""))) add("link-purpose", n, `link text "${nm}"`, `link text "${nm}" (goes to ${get(n, "href")})`);
       }
-      if (n.tag === "button" && !name(n, rootNode)) add("button-name", n, n.raw, "icon-only button with no text, aria-label or title");
-      if (["input", "select", "textarea"].includes(n.tag) && !["hidden", "submit", "button"].includes(get(n, "type")) && !name(n, rootNode)) {
+      if (n.tag === "button" && !silent && !name(n, rootNode)) add("button-name", n, n.raw, "icon-only button with no text, aria-label or title");
+      if (["input", "select", "textarea"].includes(n.tag) && !silent && !["hidden", "submit", "reset", "button"].includes(kind(n)) && !name(n, rootNode)) {
         const ph = get(n, "placeholder");
-        add("label", n, n.raw.replace(/(name|placeholder)="[^"]*"/g, '$1="…"'), "no <label>, aria-label or title" + (ph ? `; only a placeholder "${ph}"` : ""));
+        add("label", n, n.raw.replace(/(name|placeholder)="[^"]*"/g, '$1="…"'), (kind(n) === "image" ? "no alt on an image button" : "no <label>, aria-label or title") + (ph ? `; only a placeholder "${ph}"` : ""));
       }
       if (get(n, "onclick") !== null && !NATIVE.has(n.tag) && !DELEGATES.has(n.tag) && tabindex(n) === null && !focusable(n)) {
         add("keyboard", n, n.raw, `<${n.tag}> with onclick="${get(n, "onclick")}" has no tabindex, role or key handler`);
       }
       if (n.tag === "button" || n.tag === "a") {
-        const st = ownStyle(n, rules);
-        const size = k => { const v = [k, "min-" + k].filter(x => x in st).map(x => px(st[x][0])).filter(x => x !== null); return v.length ? Math.max(...v) : null; };
-        const w = size("width"), h = size("height");
+        const [w, h, src] = target(n, rules);
         if ((w !== null && w < 24) || (h !== null && h < 24)) {
-          const src = st[["width", "min-width", "height", "min-height"].find(k => k in st)][1];
           add("target-size", n, src, `${w === null ? "auto" : g(w)} × ${h === null ? "auto" : g(h)} px target (needs at least 24 × 24)`, { css: src });
         }
       }
-      if (n.tag === "table" && !walk(n).some(c => c.tag === "th")) add("table-headers", n, n.raw, "no <th> cells; the first row is styled as headers but marked up as data");
-      if (n.tag === "video" && !walk(n).some(c => c.tag === "track" && ["captions", "subtitles"].includes(get(c, "kind")))) add("video-caption", n, n.raw, `${get(n, "src")} has no <track kind="captions">`);
-      if (get(n, "aria-hidden") === "true") walk(n).slice(1).filter(focusable).forEach(c => add("aria-hidden-focus", c, c.raw, `${c.raw} sits inside aria-hidden="true" but can still take focus`));
-      if (n.text.trim() && !["title", "option", "script", "style"].includes(n.tag) && ![n].concat(ancestors(n)).some(a => classes(a).includes("sr-only"))) {
+      if (n.tag === "table" && !plain && !walk(n).some(c => c.tag === "th")) add("table-headers", n, n.raw, "no <th> cells; the first row is styled as headers but marked up as data");
+      if (n.tag === "video" && !walk(n).some(c => c.tag === "track" && ["captions", "subtitles"].includes(get(c, "kind")))) add("video-caption", n, n.raw, `${get(n, "src") || (n.children.filter(c => c.tag === "source").map(c => get(c, "src")).find(Boolean)) || "a video"} has no <track kind="captions">`);
+      if (get(n, "aria-hidden") === "true" && !ancestors(n).some(a => get(a, "aria-hidden") === "true")) walk(n).filter(c => focusable(c) && rendered(c, rules)).forEach(c => add("aria-hidden-focus", c, c.raw, `${c.raw} sits inside aria-hidden="true" but can still take focus`));
+      if (n.text.trim() && !SILENT.has(n.tag) && !chain.some(a => a.tag === "svg" || inactive(a)) && !visuallyHidden(n, rules)) {
         const cs = computed(n, rules), fg = cs.color[0], bg = cs.background[0], need = largeText(cs.size, cs.weight) ? 3 : 4.5;
         const ratio = fg && bg ? contrast(fg, bg) : null;
-        if (ratio !== null && ratio < need && rendered(n, rules)) {
+        if (ratio !== null && ratio < need) {
           add("color-contrast", n, `${cs.color[1]} {color:${fg}}`, `${ratio.toFixed(2)}:1 for "${clip(n.text.trim(), 40)}" (${g(cs.size)}px), needs ${g(need)}:1`,
             { fg, bg, ratio: +ratio.toFixed(2), need, css: cs.color[1] });
         }
       }
     });
-    rules.filter(r => r.sel.endsWith(":focus") && ["none", "0"].includes((r.props.outline || "").trim())).forEach(r => {
-      const base = r.sel.slice(0, r.sel.lastIndexOf(":"));
-      const repl = rules.some(q => q.sel.startsWith(base + ":focus-visible") && !["none", "0"].includes(q.props.outline || "none"));
-      const hits = all.filter(n => selectorMatches(n, base));
-      if (hits.length && !repl) add("focus-visible", hits[0], `${r.sel}{outline:none}`, `${r.sel} {outline:none} applies to ${hits.length} element(s) here`, { css: r.sel });
-    });
+    lostFocus(rootNode, rules).forEach(([sel, hits]) => add("focus-visible", hits[0], `${sel}{outline:none}`, `${sel} {outline:none} applies to ${hits.length} element(s) here`, { css: sel }));
     return [out, rootNode];
   }
 
@@ -323,7 +469,7 @@
   const ks = f => key(f).join("\u0001");
   function runSite(web) {
     const rules = parseCss(web.css), findings = [], roots = {};
-    Object.keys(web.pages).forEach(p => { const [fs, r] = checkPage(p, web.pages[p], rules); findings.push(...fs); r._css = rules; roots[p] = r; });
+    Object.keys(web.pages).forEach(p => { const [fs, r] = checkPage(p, web.pages[p], web.css, rules); fs.forEach(f => findings.push(f)); roots[p] = r; });
     return [findings, roots];
   }
   function causes(findings, nPages) {
@@ -340,18 +486,18 @@
     return out;
   }
   const score = findings => Math.floor(100 * 50 / (50 + causes(findings, K.order.length).reduce((a, c) => a + c.weight, 0)) + 0.5);
-  const LANDMARK = { header: "banner", nav: "navigation", main: "main", footer: "content information" };
+  const LANDMARK = Object.assign(Object.create(null), { header: "banner", nav: "navigation", main: "main", footer: "content information" });
   function screenReader(rootNode, findings) {
     const flagged = {}, lines = [];
     findings.forEach(f => (flagged[f.node] = flagged[f.node] || []).push(f.rule));
     (function visit(n) {
-      if (["head", "script", "style", "svg"].includes(n.tag) || get(n, "aria-hidden") === "true") return;
+      if (RAW.has(n.tag) || n.tag === "head" || n.tag === "svg" || "hidden" in n.attrs || get(n, "aria-hidden") === "true") return;
       let say = null, kind = "text", nm;
       if (n.tag in LANDMARK) { say = LANDMARK[n.tag] + " landmark"; kind = "landmark"; }
       else if (/^h[1-6]$/.test(n.tag)) { say = `heading level ${n.tag[1]}, ${allText(n)}`; kind = "heading"; }
       else if (n.tag === "a" && get(n, "href") !== null) { nm = name(n, rootNode); say = nm ? "link, " + nm : "link"; kind = "link"; }
       else if (n.tag === "button") { nm = name(n, rootNode); say = nm ? nm + ", button" : "button"; kind = "control"; }
-      else if (n.tag === "img") { const alt = get(n, "alt"); if (alt === "") return; say = "image, " + (alt !== null ? alt : get(n, "src").split("/").pop()); kind = "image"; }
+      else if (n.tag === "img") { const alt = "alt" in n.attrs ? get(n, "alt") || "" : null; if (alt === "") return; say = "image, " + (alt !== null ? alt : (get(n, "src") || "no description").split("/").pop()); kind = "image"; }
       else if (n.tag === "input" || n.tag === "select") {
         nm = name(n, rootNode); const t = get(n, "type");
         const role = n.tag === "select" ? "combo box" : [null, "text", "email", "password"].includes(t) ? "edit text" : t;
@@ -370,14 +516,7 @@
     })(walk(rootNode).find(n => n.tag === "body") || rootNode);
     return lines;
   }
-  function invisible(rootNode, rules) {
-    const out = new Set(), all = walk(rootNode);
-    rules.filter(r => r.sel.endsWith(":focus") && ["none", "0"].includes((r.props.outline || "").trim())).forEach(r => {
-      const base = r.sel.slice(0, r.sel.lastIndexOf(":"));
-      if (!rules.some(q => q.sel.startsWith(base + ":focus-visible"))) all.filter(n => selectorMatches(n, base)).forEach(n => out.add(n.idx));
-    });
-    return out;
-  }
+  const invisible = (rootNode, rules) => new Set([].concat(...lostFocus(rootNode, rules).map(x => x[1].map(n => n.idx))));
   const LEVEL = { critical: "blocked", serious: "hard", moderate: "friction", minor: "friction" };
   const journey = findings => K.journey.map(([path, label]) => {
     const people = {};

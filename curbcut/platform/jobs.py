@@ -25,11 +25,16 @@ class Jobs:
             return fn
         return wrap
 
-    def enqueue(self, kind, payload, key=None, max_attempts=4, delay=0.0):
+    def enqueue(self, kind, payload, key=None, max_attempts=4, delay=0.0, again=False):
+        """again: a job with this key that failed or was dropped is queued afresh, because a person asked for it."""
         now = self.s.clock()
         with self.s.tx():
             if key:
                 row = self.s.x("SELECT id, status FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
+                if row and again and row["status"] in ("dead", "dropped"):
+                    self.s.x("UPDATE jobs SET status='queued', payload=?, attempts=0, run_after=?, last_error=NULL, finished_at=NULL WHERE id=?",
+                             (json.dumps(payload), now + delay, row["id"]))
+                    return {"id": row["id"], "status": "queued", "duplicate": False}
                 if row:
                     return {"id": row["id"], "status": row["status"], "duplicate": True}
             cur = self.s.x("INSERT INTO jobs (kind, payload, idempotency_key, status, max_attempts, run_after, created_at) VALUES (?,?,?,?,?,?,?)",
@@ -51,6 +56,9 @@ class Jobs:
         if status:
             q, a = q + " WHERE status=?", [status]
         return [self._row(r) for r in self.s.x(q + " ORDER BY id DESC LIMIT ?", a + [limit]).fetchall()]
+
+    def waiting(self):
+        return [self._row(r) for r in self.s.x("SELECT * FROM jobs WHERE status IN ('queued','retry') ORDER BY id").fetchall()]
 
     def counts(self):
         return {r[0]: r[1] for r in self.s.x("SELECT status, COUNT(*) FROM jobs GROUP BY status")}

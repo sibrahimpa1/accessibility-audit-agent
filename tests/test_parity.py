@@ -78,6 +78,24 @@ def test_audit_matches_on_the_site_every_fix_every_pull_request_and_odd_markup()
             assert g.get(part) == want[part], (part, g.get("stack"))
 
 
+BITS = ("<p>", "<p class=a>", "</p>", "<div class='b c'>", "</div>", "<ul><li>", "<li>", "</ul>", "<table>", "<tr>", "<td>", "<th>", "</table>", "<a href=/x/>", "<a href='/y' class=\"b\">", "</a>",
+        "<button>", "<button disabled title=T>", "</button>", "<img alt src=a.png>", "<img data-src=b.jpg>", "<img src='IMG_1.jpg' alt='IMG_1.jpg'>", "<svg><title>Icon</title><path/></svg>", "<svg/>", "<style>.b{color:#bbb}</style>",
+        "<script>if (a<b) '</p>'</script>", "<noscript><img src=t.gif></noscript>", "<template><p class=a>x</template>", "<!-- c -->", "<!-->", "<!doctype html>", "&eacute; &#146; &#0; &nope;", " plain text ", "1 < 2", "<", "</", "</3>",
+        "<label>Name", "</label>", "<input>", "<input type=RESET>", "<input type=image alt=Go>", "<select><option>one<option>two</select>", "<h1>", "</h1>", "<h4>Deep</h4>", "<div aria-hidden=true>", "<div hidden>",
+        "<span onclick='go()'>", "</span>", "<textarea></p>", "</textarea>", "<fieldset disabled>", "</fieldset>", "<html lang=''>", "<title>T &amp; <b></title>", "<meta name=Viewport content='user-scalable=0'>", "<video><source src=v.mp4></video>",
+        "<table role=presentation>", "<div style='color:#ccc;background:url(x.png)'>", "<p title=it's>", "<div inert>", "<summary>", "<details>", "<constructor>", "\u0130", "\u00a0")
+SHEET = """:focus{outline:0} .b:focus-visible{box-shadow:0 0 3px #000} .a{color:#999;content:"}"} a[href^="/x"]{color:#aaa} [class~=c]{font:bold 12px/1.4 Arial;color:#888;background:#eee}
+.b{color:#777;&:hover{background:#000}} button{width:1rem;padding:2px 3px} a.b{display:inline-block;height:10px} li{visibility:hidden} li .a{visibility:visible} span{opacity:.5} /* open"""
+
+
+def test_both_read_broken_markup_the_same_way():
+    rnd = random.Random(11)
+    webs = [{"pages": {"/x": "".join(rnd.choice(BITS) for _ in range(rnd.randint(1, 30)))}, "css": rnd.choice(("", SHEET))} for _ in range(400)]
+    for w, g in zip(webs, js([{"kind": "audit", "web": w} for w in webs])):
+        want = py_audit(w)
+        assert {k: g.get(k) for k in want} == want, (w["pages"]["/x"], g.get("stack"))
+
+
 def test_applying_fixes_matches():
     cases = [fx for fx in FIXES if not fx["ticket"]]
     got = js([{"kind": "fix", "web": RES["web"], "ops": fx["ops"]} for fx in cases])

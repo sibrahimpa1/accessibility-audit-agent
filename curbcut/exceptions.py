@@ -42,7 +42,7 @@ def blocks_step(cause, findings):
 def problems(e, cause, fix, findings, today):
     """Why this exception can't be accepted, in the order a person would fix it. Empty means it can."""
     out = []
-    if e.get("ground") not in GROUNDS:
+    if not isinstance(e.get("ground"), str) or e["ground"] not in GROUNDS:
         return ["Choose a ground."]
     longest = GROUNDS[e["ground"]][2]
     until, now = day_of(e.get("until")), date.fromisoformat(today)

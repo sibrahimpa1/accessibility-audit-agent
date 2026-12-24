@@ -127,7 +127,7 @@ class Service:
         self.board = Board(self.web, self.fixes)
         self.adapters = adapters or {k: Mock(k) for k in ENV}
         self.board.gh = GitHubOut(self.adapters["GitHub"], self.board.gh)
-        self.jobs.handler("gate.report")(lambda p, j: self.adapters["GitHub checks"].call("status", **p))
+        self.jobs.handler("gate.report")(lambda p, j: self._send_report(p))
         self.changes = []
         self._load()
         if self.s.count("focus") == 0:
@@ -232,11 +232,11 @@ class Service:
             raise ValueError("editor must be a name of up to 80 characters")
         now = self.s.clock()
         delivery = delivery or hashlib.sha256(f"{now}|{path}|{html}".encode()).hexdigest()[:16]
-        old = self.jobs.by_key(f"audit:publish:{delivery}")
-        if old:
-            return {"id": old["id"], "status": old["status"], "duplicate": True}
-        self.adapters["CMS webhook"].call("published", path=path, editor=editor)
         with self.change():
+            old = self.jobs.by_key(f"audit:publish:{delivery}")
+            if old:
+                return {"id": old["id"], "status": old["status"], "duplicate": True}
+            self.adapters["CMS webhook"].call("published", path=path, editor=editor)
             self.web["pages"][path] = html
             entry = {"at": fmt(now), "path": path, "editor": editor}
             self.changes.append(entry)
@@ -273,7 +273,7 @@ class Service:
         self.s.put("run", rid, rec)
         # verification of shipped fixes
         for sh in self.s.list("shipped"):
-            if sh["_status"] in ("verifying", "holding"):
+            if sh["_status"] in ("verifying", "holding", "regressed"):
                 left = [k for k in sh["resolves"] if k in found]
                 status = "regressed" if left else "holding"
                 if status != sh["_status"] or sh.get("verified_by") is None:
@@ -299,7 +299,8 @@ class Service:
         for c in res["causes"]:
             cid = f"{c['rule']}|{c['sig']}"
             open_ids.add(cid)
-            if self.s.get("deadline", cid) is None:
+            known = self.s.get("deadline", cid)
+            if known is None or known["_status"] == "closed":  # new, or back after it was fixed
                 self.s.put("deadline", cid, {"id": cid, "title": c["title"], "impact": c["impact"], "sc": c["sc"], "pages": c["pages"],
                                              "opened": fmt(now), "opened_ts": now, "due_ts": now + dl[c["impact"]] * 86400, "due": day(now + dl[c["impact"]] * 86400)}, status="open")
         for d in self.s.list("deadline"):
@@ -378,7 +379,7 @@ class Service:
             st, fx = self.board.state[fid], self.fx[fid]
             missing = [{"a11y": "the accessibility lead", "brand": "the brand owner"}[r] for r in fx["approvals"] if r not in st["approved_by"]]
             self._refuse(user, "fix.ship", ("not approved yet: needs " + " and ".join(missing)) if missing else "this fix can't ship")
-        r = self.jobs.enqueue("fix.ship", {"fix": fid, "by": user}, key="ship:" + pull_request(self.fx[fid])["branch"])
+        r = self.jobs.enqueue("fix.ship", {"fix": fid, "by": user}, key="ship:" + pull_request(self.fx[fid])["branch"], again=True)
         if not r["duplicate"]:
             self.audit.record(user, "fix.ship_queued", fid, {"job": r["id"]}, self._who(user))
         return r
@@ -406,8 +407,10 @@ class Service:
                                     "branch": pull_request(fx)["branch"], "impact": fx["impact"], "sc": fx["sc"],
                                     "resolves": ["|".join(k) for k in fx["resolves"]], "verified_by": None}, status="verifying")
         self.audit.record(p["by"], "fix.shipped", fid, {"pr": res["pr"]}, self._who(p["by"]))
-        self.jobs.enqueue("audit.run", {"reason": "verify", "by": None}, key=f"audit:verify:{int(now // 3600)}",
-                          delay=60 * self.s.setting("verify_after_min"))
+        # one audit for fixes shipped together, but never one that runs before this fix had its time to deploy
+        due = now + 60 * self.s.setting("verify_after_min")
+        if not any(j["kind"] == "audit.run" and j["payload"]["reason"] == "verify" and j["run_after"] >= due - 300 for j in self.jobs.waiting()):
+            self.jobs.enqueue("audit.run", {"reason": "verify", "by": None}, key=f"audit:verify:{fid}:{int(due)}", delay=due - now)
         return {"fix": fid, "pr": res["pr"]}
 
     # ---------------------------------------------------------------- deadlines
@@ -424,6 +427,7 @@ class Service:
                 self.audit.record("system", "exception.ended", e["id"], {"until": e["until"]})
                 self.notify(f"{e['id']} ended: {e['title']} is an open barrier again", f"exception:ended:{e['id']}")
                 self._review_statement("an exception ended")
+                self._recheck()
         for d in self.s.list("deadline", status="open"):
             if now > d["due_ts"]:
                 d.update(overdue_since=fmt(now))
@@ -536,9 +540,25 @@ class Service:
         return G.evaluate(self.web, rec["edits"], self.s.setting("gate_policy"), self.contracts(), [e["cause"].split("|", 1) for e in on])
 
     def _report_gate(self, number, r):
-        digest = hashlib.sha256(json.dumps([self.s.get("gate", str(number))["edits"], r], sort_keys=True).encode()).hexdigest()[:16]
-        self.jobs.enqueue("gate.report", {"number": number, "state": "success" if r["verdict"] == "pass" else "failure", "body": G.markdown(r)},
-                          key=f"gate:{number}:{digest}")
+        """Tells GitHub when the result differs from the last one it was told, also when it is an earlier one again."""
+        n = str(number)
+        digest = hashlib.sha256(json.dumps([self.s.get("gate", n)["edits"], r], sort_keys=True).encode()).hexdigest()[:16]
+        last = self.s.get("gate_report", n)
+        if last and last["digest"] == digest:
+            return
+        turn = self.s.put("gate_report", n, {"digest": digest})
+        self.jobs.enqueue("gate.report", {"number": number, "state": "success" if r["verdict"] == "pass" else "failure", "body": G.markdown(r), "turn": turn},
+                          key=f"gate:{number}:{turn}:{digest}")
+
+    def _send_report(self, p):
+        """A retry that comes after a newer verdict must not put the old one back on the pull request."""
+        n, turn = str(p["number"]), p.pop("turn", 0)
+        sent = self.s.get("gate_sent", n)
+        if sent and sent["turn"] > turn:
+            return {"status": "superseded"}
+        out = self.adapters["GitHub checks"].call("status", **p)
+        self.s.put("gate_sent", n, {"turn": turn})
+        return out
 
     def _recheck(self):
         """main, an exception, a contract or the policy changed: every open pull request is judged again."""
@@ -580,23 +600,23 @@ class Service:
     def merge_pull(self, user, number):
         """Judged again at the moment of merging, against main as it is now."""
         self._require(user, "gate.merge")
-        rec = self.s.get("gate", str(number))
-        if not rec:
-            raise KeyError(number)
-        if rec["_status"] == "merged":
-            return {"number": rec["number"], "status": "already merged"}
-        r = self._verdict(rec)
-        if r["verdict"] != "pass":
-            self._refuse(user, "gate.merge", r["why"] or f"the gate found {r['blocking']} blocking change{'s' if r['blocking'] != 1 else ''}")
-        with self.change():
-            now = self.s.clock()
-            self.s.put("gate", str(number), dict(bare(rec), verdict="pass", merged_at=fmt(now), merged_by=user, result=r), status="merged")
-            self.web.update(G.head_of(self.web, rec["edits"]))
-            self._save_site()
-            pages = sorted({e["file"] for e in rec["edits"] if e["file"] != "css"}) or None
-            self.audit.record(user, "gate.merged", f"pull:{number}", {"score": r["score"][1]}, self._who(user))
-            self.run_audit(None, "merge", pages, f"pr{number}")
-        return {"number": rec["number"], "status": "merged"}
+        with self.change():  # the verdict and the merge see the same main, and a second click finds it merged
+            rec = self.s.get("gate", str(number))
+            if not rec:
+                raise KeyError(number)
+            if rec["_status"] == "merged":
+                return {"number": rec["number"], "status": "already merged"}
+            r = self._verdict(rec)
+            if r["verdict"] == "pass":
+                now = self.s.clock()
+                self.s.put("gate", str(number), dict(bare(rec), verdict="pass", merged_at=fmt(now), merged_by=user, result=r), status="merged")
+                self.web.update(G.head_of(self.web, rec["edits"]))
+                self._save_site()
+                pages = sorted({e["file"] for e in rec["edits"] if e["file"] != "css"}) or None
+                self.audit.record(user, "gate.merged", f"pull:{number}", {"score": r["score"][1]}, self._who(user))
+                self.run_audit(None, "merge", pages, f"pr{number}")
+                return {"number": rec["number"], "status": "merged"}
+        self._refuse(user, "gate.merge", r["why"] or f"the gate found {r['blocking']} blocking change{'s' if r['blocking'] != 1 else ''}")
 
     def set_policy(self, user, policy):
         self._require(user, "gate.policy")

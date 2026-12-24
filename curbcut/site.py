@@ -8,6 +8,7 @@ DOMAIN = "saltmarsh-ferries.example"
 ORIGIN = "https://" + DOMAIN
 
 CSS = """body{color:#1d2433;background:#ffffff;font-size:16px}
+a{color:inherit}
 .hdr{background:#0b3954;color:#ffffff}
 .nav a{color:#ffffff}
 .nav a:focus{outline:none}

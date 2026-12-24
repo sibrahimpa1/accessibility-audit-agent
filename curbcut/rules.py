@@ -64,16 +64,37 @@ def tabindex(n):
     return int(v) if re.fullmatch(r"-?\d{1,5}", v) else None
 
 
+def kind(n):
+    """The type of an input, as browsers read it."""
+    return (n.get("type") or "").strip().lower()
+
+
+def inactive(n):
+    """Disabled itself, or by a fieldset around it (a legend's own controls stay active)."""
+    if n.tag not in NATIVE:
+        return False
+    legend = False
+    for a in [n] + list(n.ancestors()):
+        if "disabled" in a.attrs and (a is n or (a.tag == "fieldset" and not legend)):
+            return True
+        legend = a.tag == "legend"
+    return False
+
+
 def focusable(n):
     """Reached with the Tab key. tabindex="-1" takes any element out; disabled controls are skipped."""
     ti = tabindex(n)
-    if (ti is not None and ti < 0) or (n.tag in NATIVE and "disabled" in n.attrs):
+    if (ti is not None and ti < 0) or inactive(n) or "inert" in n.attrs or any("inert" in a.attrs for a in n.ancestors()):
         return False
     if ti is not None:
         return True
-    if n.tag == "a":
+    if n.tag in ("a", "area"):
         return n.get("href") is not None
-    return n.tag in NATIVE and n.get("type") != "hidden"
+    if n.tag == "summary":
+        return n.parent.tag == "details"
+    if "contenteditable" in n.attrs:
+        return (n.get("contenteditable") or "true").lower() != "false"
+    return n.tag in NATIVE and kind(n) != "hidden"
 
 
 def accessible_name(n, root):
@@ -85,33 +106,66 @@ def accessible_name(n, root):
         name = " ".join(refs[i] for i in ids if refs.get(i))
         if name:
             return name
-    if n.tag == "img":
-        return (n.get("alt") or "").strip()
+    if n.tag == "img" or (n.tag == "input" and kind(n) == "image"):
+        return (n.get("alt") or n.get("title") or "").strip()
+    if n.tag == "input" and kind(n) in ("submit", "reset", "button"):
+        return (n.get("value") or {"submit": "Submit", "reset": "Reset"}.get(kind(n)) or n.get("title") or "").strip()
     if n.tag in ("input", "select", "textarea"):
         nid = n.get("id")
-        if nid:
-            lab = next((x for x in root.walk() if x.tag == "label" and x.get("for") == nid), None)
-            if lab:
-                return lab.all_text()
+        lab = next((x for x in root.walk() if x.tag == "label" and x.get("for") == nid), None) if nid else None
         wrap = next((a for a in n.ancestors() if a.tag == "label"), None)
-        if wrap:
-            return wrap.all_text()
-        return (n.get("title") or "").strip()
+        return (lab.all_text() if lab else "") or (wrap.all_text() if wrap else "") or (n.get("title") or "").strip()
     parts = [n.text]
-    for c in n.walk():
-        if c is n:
-            continue
-        if c.tag == "img":
-            parts.append(c.get("alt") or "")
-        else:
-            parts.append(c.get("aria-label") or c.text)
+
+    def inside(c):
+        if c.tag in dom.RAW or c.get("aria-hidden") == "true":
+            return
+        parts.append((c.get("alt") or "") if c.tag == "img" and not c.get("aria-label") else c.get("aria-label") or c.text)
+        for x in c.children:
+            inside(x)
+    for c in n.children:
+        inside(c)
     name = " ".join(" ".join(parts).split())
     return name or (n.get("title") or "").strip()
 
 
-def _px(v):
-    m = re.match(r"([\d.]+)px", v or "")
-    return float(m.group(1)) if m else None
+def _target(n, rules):
+    """(width, height, selector) of a link or button as far as the stylesheet fixes them, padding included.
+    A width does nothing on an inline link, so that says nothing about its size."""
+    st = dom.own_style(n, rules)
+    val = lambda k: st.get(k, ("",))[0].strip().lower()  # noqa: E731
+    if n.tag == "a" and val("display") in ("", "inline") and val("float") in ("", "none") and val("position") not in ("absolute", "fixed"):
+        if dom.own_style(n.parent, rules).get("display", ("",))[0].strip().lower() not in ("flex", "inline-flex", "grid", "inline-grid"):
+            return None, None, None
+    pad = [dom.length(x) for x in val("padding").split()] or [0]
+    top, right, bottom, left = {1: pad * 4, 2: pad * 2, 3: pad + pad[1:2]}.get(len(pad), pad[:4])
+    side = {"top": top, "right": right, "bottom": bottom, "left": left}
+    for k in side:
+        if "padding-" + k in st:
+            side[k] = dom.length(val("padding-" + k))
+
+    def size(k, a, b):
+        vals = [v for v in (dom.length(val(x)) for x in (k, "min-" + k) if x in st) if v is not None]
+        if not vals or side[a] is None or side[b] is None:
+            return None
+        around = side[a] + side[b]
+        return max(max(vals), around) if val("box-sizing") == "border-box" or n.tag == "button" else max(vals) + around
+    src = next((st[k][1] for k in ("width", "min-width", "height", "min-height") if k in st), None)
+    return size("width", "left", "right"), size("height", "top", "bottom"), src
+
+
+FILE_NAME = re.compile(r"\.(jpe?g|png|gif|svg|webp|avif)$|^(img|dsc|image)[_-]?\d+", re.I)
+
+
+def _zoom_off(content):
+    """True when a viewport meta tag stops people zooming to 200%."""
+    for part in re.split(r"[,;]", content.lower()):
+        k, _, v = (x.strip() for x in part.partition("="))
+        if k == "user-scalable" and v in ("no", "0"):
+            return True
+        if k == "maximum-scale" and re.fullmatch(r"\d+(\.\d*)?|\.\d+", v) and float(v) < 2:
+            return True
+    return False
 
 
 def _or_auto(v):
@@ -120,7 +174,7 @@ def _or_auto(v):
 
 def check_page(path, html, css):
     root = dom.parse(html)
-    rules = dom.parse_css(css)
+    rules = dom.sheet(root, css)
     out = []
 
     def add(rule, node, sig, evidence, **extra):
@@ -132,33 +186,39 @@ def check_page(path, html, css):
     html_el = next((n for n in root.walk() if n.tag == "html"), None)
     if html_el is not None and not (html_el.get("lang") or "").strip():
         add("html-lang", html_el, html_el.raw, "<html> has no lang attribute")
-    title = next((n for n in root.walk() if n.tag == "title"), None)
+    elif html_el is None:
+        add("html-lang", None, "<html> missing", "no <html lang> in the page", snippet="<html>")
+    title = next((n for n in root.walk() if n.tag == "title" and not any(a.tag == "svg" for a in n.ancestors())), None)
     if title is None or not title.all_text():
         add("document-title", html_el, "<title> missing", "no <title> in <head>", snippet="<title>")
-    for m in (n for n in root.walk() if n.tag == "meta" and n.get("name") == "viewport"):
-        content = (m.get("content") or "").replace(" ", "")
-        ms = re.search(r"maximum-scale=([\d.]+)", content)
-        if "user-scalable=no" in content or (ms and float(ms.group(1)) < 2):
+    for m in (n for n in root.walk() if n.tag == "meta" and (n.get("name") or "").strip().lower() == "viewport"):
+        if _zoom_off(m.get("content") or ""):
             add("meta-viewport", m, m.raw, f'viewport content="{m.get("content")}"')
 
     last_h = 0
     for n in root.walk():
-        if n.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+        if n.tag == "#root" and not n.text.strip() or not dom.rendered(n, rules):
+            continue
+        silent = any(a.get("aria-hidden") == "true" for a in [n] + list(n.ancestors()))
+        role = (n.get("role") or "").strip().lower()
+        if not silent and n.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
             lvl = int(n.tag[1])
             if last_h and lvl > last_h + 1:
                 add("heading-order", n, n.raw + n.all_text(), f"<{n.tag}> \"{n.all_text()}\" follows an <h{last_h}>")
             last_h = lvl
 
-        if n.tag == "img":
-            alt = n.get("alt")
-            if alt is None:
-                add("image-alt", n, n.raw, f"{n.get('src')} has no alt attribute")
-            elif re.search(r"\.(jpe?g|png|gif|svg|webp)$|^(img|dsc|image)[_-]?\d+", alt.strip(), re.I):
+        if n.tag == "img" and not silent and role not in ("presentation", "none"):
+            alt = (n.get("alt") or "") if "alt" in n.attrs else None
+            if alt is None and not accessible_name(n, root):
+                add("image-alt", n, n.raw, f"{n.get('src') or 'an image'} has no alt attribute")
+            elif alt is None:
+                pass
+            elif FILE_NAME.search(alt.strip()):
                 add("image-alt", n, n.raw, f'alt is the file name "{alt}"')
             elif re.match(r"(image|picture|photo) of\b", alt.strip(), re.I):
                 add("image-alt", n, n.raw, f'alt starts with "{alt.split()[0]} of", which the screen reader already says')
 
-        if n.tag == "a" and n.get("href") is not None:
+        if n.tag == "a" and n.get("href") is not None and not silent:
             name = accessible_name(n, root)
             if not name:
                 sig = re.sub(r'href="[^"]*"', 'href="…"', n.raw) if n.get("class") else n.raw
@@ -166,57 +226,44 @@ def check_page(path, html, css):
             elif name.lower().strip(" .") in GENERIC:
                 add("link-purpose", n, f'link text "{name}"', f'link text "{name}" (goes to {n.get("href")})')
 
-        if n.tag == "button" and not accessible_name(n, root):
+        if n.tag == "button" and not silent and not accessible_name(n, root):
             add("button-name", n, n.raw, "icon-only button with no text, aria-label or title")
 
-        if n.tag in ("input", "select", "textarea") and n.get("type") not in ("hidden", "submit", "button"):
+        if n.tag in ("input", "select", "textarea") and not silent and kind(n) not in ("hidden", "submit", "reset", "button"):
             if not accessible_name(n, root):
                 ph = n.get("placeholder")
-                add("label", n, re.sub(r'(name|placeholder)="[^"]*"', r'\1="…"', n.raw), f'no <label>, aria-label or title' + (f'; only a placeholder "{ph}"' if ph else ""))
+                add("label", n, re.sub(r'(name|placeholder)="[^"]*"', r'\1="…"', n.raw), ('no alt on an image button' if kind(n) == "image" else 'no <label>, aria-label or title') + (f'; only a placeholder "{ph}"' if ph else ""))
 
         if n.get("onclick") is not None and n.tag not in NATIVE | DELEGATES and tabindex(n) is None and not focusable(n):
             add("keyboard", n, n.raw, f"<{n.tag}> with onclick=\"{n.get('onclick')}\" has no tabindex, role or key handler")
 
         if n.tag in ("button", "a"):
-            st = dom.own_style(n, rules)
-
-            def size(k):
-                vals = [_px(st[x][0]) for x in (k, "min-" + k) if x in st]
-                vals = [v for v in vals if v is not None]
-                return max(vals) if vals else None
-            w, h = size("width"), size("height")
+            w, h, src = _target(n, rules)
             if (w is not None and w < 24) or (h is not None and h < 24):
-                src = next(st[k][1] for k in ("width", "min-width", "height", "min-height") if k in st)
                 add("target-size", n, src, f"{_or_auto(w)} × {_or_auto(h)} px target (needs at least 24 × 24)", css=src)
 
-        if n.tag == "table" and not any(c.tag == "th" for c in n.walk()):
+        if n.tag == "table" and role not in ("presentation", "none") and not any(c.tag == "th" for c in n.walk()):
             add("table-headers", n, n.raw, "no <th> cells; the first row is styled as headers but marked up as data")
 
         if n.tag == "video" and not any(c.tag == "track" and c.get("kind") in ("captions", "subtitles") for c in n.walk()):
-            add("video-caption", n, n.raw, f"{n.get('src')} has no <track kind=\"captions\">")
+            add("video-caption", n, n.raw, f"{n.get('src') or next((c.get('src') for c in n.children if c.tag == 'source' and c.get('src')), None) or 'a video'} has no <track kind=\"captions\">")
 
-        if n.get("aria-hidden") == "true":
+        if n.get("aria-hidden") == "true" and not any(a.get("aria-hidden") == "true" for a in n.ancestors()):
             for c in n.walk():
-                if c is not n and focusable(c):
+                if focusable(c) and dom.rendered(c, rules):
                     add("aria-hidden-focus", c, c.raw, f"{c.raw} sits inside aria-hidden=\"true\" but can still take focus")
 
-        if n.text.strip() and n.tag not in ("title", "option", "script", "style") and not any(
-                "sr-only" in a.classes() for a in [n] + list(n.ancestors())):
+        if n.text.strip() and n.tag not in dom.SILENT and not any(a.tag == "svg" or inactive(a) for a in [n] + list(n.ancestors())) \
+                and not dom.visually_hidden(n, rules):
             cs = dom.computed(n, rules)
             fg, bg, size = cs["color"][0], cs["background"][0], cs["size"]
             need = 3.0 if dom.large_text(size, cs["weight"]) else 4.5
             ratio = dom.contrast(fg, bg) if fg and bg else None
-            if ratio is not None and ratio < need and dom.rendered(n, rules):
+            if ratio is not None and ratio < need:
                 sig = f"{cs['color'][1]} {{color:{fg}}}"
                 add("color-contrast", n, sig, f"{ratio:.2f}:1 for \"{n.text.strip()[:40]}\" ({size:g}px), needs {need:g}:1",
                     fg=fg, bg=bg, ratio=round(ratio, 2), need=need, css=cs["color"][1])
 
-    for sel, props in dom.pseudo_rules(rules, "focus"):
-        if props.get("outline", "").strip() in ("none", "0"):
-            base = sel.rsplit(":", 1)[0]
-            repl = [s for s, p in rules if s.startswith(base + ":focus-visible") and p.get("outline", "none") not in ("none", "0")]
-            hits = [n for n in root.walk() if dom.selector_matches(n, base)]
-            if hits and not repl:
-                add("focus-visible", hits[0], f"{sel}{{outline:none}}", f"{sel} {{outline:none}} applies to {len(hits)} element(s) here",
-                    css=sel)
+    for sel, hits in dom.lost_focus(root, rules, focusable):
+        add("focus-visible", hits[0], f"{sel}{{outline:none}}", f"{sel} {{outline:none}} applies to {len(hits)} element(s) here", css=sel)
     return out, root

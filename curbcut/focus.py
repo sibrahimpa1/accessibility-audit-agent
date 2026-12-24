@@ -19,7 +19,7 @@ def _identity(n):
 
 def stops(root, css):
     """(stops in Tab order, mouse-only controls), each with a stable key."""
-    rules_css = dom.parse_css(css)
+    rules_css = dom.sheet(root, css)
     seen, on, off = {}, [], []
     order = sorted(root.walk(), key=lambda n: max(R.tabindex(n) or 0, 0) or 1 << 20)
     for n in order:
