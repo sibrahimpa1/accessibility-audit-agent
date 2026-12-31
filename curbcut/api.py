@@ -19,11 +19,18 @@
     GET  /api/focus?path=/book; PUT the same {expected, version}
     GET  /api/exceptions; POST {cause, ground, reason, instead, until}, /api/exceptions/{id}/accept|decline|withdraw
     PUT  /api/criteria/{sc} {result, note}       a manual test result
+    GET  /api/tests                              what to test next, where to look and how
+    POST /api/feedback {path, text, who, contact}  a visitor reports a barrier; no token, few a minute
+    GET  /api/feedback, /api/feedback/{id}; POST /api/feedback/{id}/match {cause}|reply {text}|close {reason}
+    GET  /api/browser; POST /api/browser         axe-core's JSON from a real browser, one page or a list
+    GET  /api/digest                             the week in one message
     POST /api/check {html, css}                  audit any one page and get a fixed copy; nothing is stored
     GET  /api/report.json, /api/report.csv, /api/report.html
     GET  /api/jobs, /api/errors, /api/audit, /api/logs
     POST /api/errors/{job}/retry|drop, PUT /api/settings/{key}, POST /api/worker/run
     GET  /healthz, /readyz                       no token needed
+
+Lists take ?limit=&offset=&status=&q= and say how many there are in X-Total-Count. Newest first.
 """
 from __future__ import annotations
 
@@ -36,20 +43,44 @@ import time
 from contextlib import asynccontextmanager
 
 try:
-    from fastapi import Body, Depends, FastAPI, HTTPException, Request
+    from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+    from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import HTMLResponse, JSONResponse, Response
 except ImportError:  # pragma: no cover
     FastAPI = None
 
-from . import audit as A, check as C, fixes as F, report as Rp
+from . import check as C, digest as Dg, report as Rp
+from .clients import connect
 from .platform.auth import Forbidden, HeaderAuth, TokenAuth, check_webhook
 from .platform.store import Conflict
 from .service import Service
 
 log = logging.getLogger("curbcut.api")
 MAX_BODY = 2_000_000
+RATE, TRIES, REPORTS = 240, 20, 5  # a minute: requests per person, refused sign-ins and visitor reports per address
 HEADERS = [(b"x-content-type-options", b"nosniff"), (b"cache-control", b"no-store"), (b"referrer-policy", b"no-referrer"),
            (b"x-frame-options", b"DENY"), (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'")]
+
+
+class Limiter:
+    """So many requests a minute for each caller, refilled evenly. Kept in this process."""
+
+    def __init__(self, per_minute, clock=time.monotonic):
+        self.rate, self.clock, self.left, self.lock = per_minute, clock, {}, threading.Lock()
+
+    def take(self, who, cost=1):
+        """0 when the caller may go on, otherwise the seconds to wait. cost=0 only looks."""
+        now = self.clock()
+        with self.lock:
+            left, at = self.left.get(who, (self.rate, now))
+            left = min(self.rate, left + (now - at) * self.rate / 60)
+            if len(self.left) > 10_000:  # forget those who are full again
+                self.left = {k: v for k, v in self.left.items() if now - v[1] < 60}
+            if left < 1:
+                return max(1, round((1 - left) * 60 / self.rate))
+            if cost:
+                self.left[who] = (left - cost, now)
+            return 0
 
 
 class Edge:
@@ -121,7 +152,7 @@ class Worker(threading.Thread):
         self.join(timeout)
 
 
-def make_app(svc, auth=None, cms_secret=None, worker=None):
+def make_app(svc, auth=None, cms_secret=None, worker=None, origin=None, clock=time.monotonic):
     """auth defaults to the X-User header for tests and local trials; _service() never uses that default."""
     from .platform.logs import RECENT
     trial = auth is None or isinstance(auth, HeaderAuth)
@@ -138,10 +169,24 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
     app = FastAPI(title="Curbcut", version="3.0", lifespan=life, docs_url="/docs" if trial else None, redoc_url=None,
                   openapi_url="/openapi.json" if trial else None)
     app.add_middleware(Edge)
+    if origin:  # the audited site's own pages may send visitor reports from the browser
+        app.add_middleware(CORSMiddleware, allow_origins=[origin.rstrip("/")], allow_methods=["POST"], allow_headers=["Content-Type"])
+    calls, tries, reports, everyone = Limiter(RATE, clock), Limiter(TRIES, clock), Limiter(REPORTS, clock), Limiter(REPORTS * 12, clock)
+
+    def slow(wait):
+        if wait:
+            raise HTTPException(429, "Too many requests. Wait a moment.", headers={"Retry-After": str(wait)})
+
+    def address(request):
+        return request.client.host if request.client else "?"
 
     def who(request: Request):
+        slow(tries.take(address(request), 0))
         user = auth.user(request.headers)
-        if user is None:
+        if user is not None:
+            slow(calls.take(user))
+        else:
+            tries.take(address(request))
             raise HTTPException(401, "Sign in first.", headers={"WWW-Authenticate": "Bearer"})
         return user
 
@@ -163,8 +208,13 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
             return user
         return Depends(check)
 
-    def plain(rows):
-        return [{k: v for k, v in r.items() if k != "fingerprints"} for r in rows]
+    def listing(collection, view=lambda r: r):
+        """A paged list route's body: newest first, with the total in a header."""
+        def go(response: Response, limit: int = Query(200, ge=1, le=500), offset: int = Query(0, ge=0), status: str = Query(None, max_length=40), q: str = Query("", max_length=200)):
+            p = svc.s.page(collection, status, q, limit, offset)
+            response.headers["X-Total-Count"] = str(p["total"])
+            return [view(r) for r in p["items"]]
+        return Depends(go)
 
     @app.get("/api/fixes")
     def fixes(user: str = may("read")):
@@ -215,8 +265,8 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
         return guard(svc.cms_published, body["path"], body.get("editor", "cms"), body.get("html"), delivery)
 
     @app.get("/api/runs")
-    def runs(user: str = may("read")):
-        return plain(svc.s.list("run"))
+    def runs(rows: list = listing("run", lambda r: {k: v for k, v in r.items() if k != "fingerprints"}), user: str = may("read")):
+        return rows
 
     @app.get("/api/journey")
     def journey(user: str = may("read")):
@@ -224,16 +274,16 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
         return last["journey"] if last else {}
 
     @app.get("/api/alerts")
-    def alerts(user: str = may("read")):
-        return svc.s.list("alert")
+    def alerts(rows: list = listing("alert"), user: str = may("read")):
+        return rows
 
     @app.get("/api/shipped")
-    def shipped(user: str = may("read")):
-        return svc.s.list("shipped")
+    def shipped(rows: list = listing("shipped"), user: str = may("read")):
+        return rows
 
     @app.get("/api/deadlines")
-    def deadlines(user: str = may("read")):
-        return svc.s.list("deadline")
+    def deadlines(rows: list = listing("deadline"), user: str = may("read")):
+        return rows
 
     @app.get("/api/statement")
     def statement(user: str = may("read")):
@@ -254,8 +304,8 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
         return guard(svc.plan, user, hours, [m for m in must.split(",") if m])
 
     @app.get("/api/pulls")
-    def pulls(user: str = may("read")):
-        return [dict({k: r[k] for k in ("number", "title", "author", "opened", "verdict")}, status=r["_status"]) for r in svc.s.list("gate")]
+    def pulls(rows: list = listing("gate", lambda r: dict({k: r[k] for k in ("number", "title", "author", "opened", "verdict")}, status=r["_status"])), user: str = may("read")):
+        return rows
 
     @app.get("/api/pulls/{number}")
     def pull(number: int, user: str = may("read")):
@@ -283,8 +333,8 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
         return guard(svc.set_focus, user, path, body.get("expected"), body.get("version"))
 
     @app.get("/api/exceptions")
-    def exceptions(user: str = may("read")):
-        return svc.s.list("exception")
+    def exceptions(rows: list = listing("exception"), user: str = may("read")):
+        return rows
 
     @app.post("/api/exceptions", status_code=201)
     def propose(body: dict = Body(...), user: str = Depends(who)):
@@ -305,9 +355,54 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
         guard(svc.record_manual, user, sc, body.get("result"), body.get("note", ""))
         return svc.s.get("manual", sc)
 
+    @app.get("/api/tests")
+    def tests(user: str = may("read")):
+        return {"next": svc.test_queue(), "recorded": [{k: v for k, v in m.items() if k != "seen"} for m in svc.tested().values()]}
+
+    @app.post("/api/feedback", status_code=201)
+    def feedback(request: Request, body: dict = Body(...)):
+        slow(reports.take(address(request)) or everyone.take("all"))
+        try:
+            return svc.receive_report(body)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.get("/api/feedback")
+    def feedback_list(rows: list = listing("visitor"), user: str = may("visitor.read")):
+        return [svc._hide(user, r) for r in rows]
+
+    @app.get("/api/feedback/{vid}")
+    def feedback_one(vid: str, user: str = Depends(who)):
+        return guard(svc.visitor_view, user, vid)
+
+    @app.post("/api/feedback/{vid}/{what}")
+    def feedback_act(vid: str, what: str, body: dict = Body(...), user: str = Depends(who)):
+        if what == "match":
+            guard(svc.match_report, user, vid, body.get("cause"))
+        elif what == "reply":
+            guard(svc.reply_report, user, vid, body.get("text"))
+        elif what == "close":
+            guard(svc.close_report, user, vid, body.get("reason"))
+        else:
+            raise HTTPException(404, "Use match, reply or close.")
+        return guard(svc.visitor_view, user, vid)
+
+    @app.get("/api/browser")
+    def browser(user: str = may("read")):
+        return svc.browser_view()
+
+    @app.post("/api/browser", status_code=201)
+    def browser_import(body=Body(...), user: str = Depends(who)):
+        return guard(svc.import_browser, user, body)
+
+    @app.get("/api/digest")
+    def digest(user: str = may("read")):
+        d = Dg.build(svc, svc.s.clock())
+        return dict(d, text=Dg.text(d))
+
     @app.get("/api/report.{kind}")
     def report(kind: str, user: str = may("read")):
-        res = A.run(F.copy(svc.web))
+        res = svc.audited()
         rows, doc = svc.rows(res), svc.statement_doc(res)
         if kind == "csv":
             return Response(Rp.to_csv(rows), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="conformance.csv"'})
@@ -327,8 +422,10 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
         return svc.jobs.run_due()
 
     @app.get("/api/jobs")
-    def jobs(user: str = may("ops.read")):
-        return svc.jobs.list(limit=200)
+    def jobs(response: Response, limit: int = Query(200, ge=1, le=500), offset: int = Query(0, ge=0), status: str = Query(None, max_length=40), user: str = may("ops.read")):
+        p = svc.jobs.page(status, limit, offset)
+        response.headers["X-Total-Count"] = str(p["total"])
+        return p["items"]
 
     @app.get("/api/errors")
     def errors(user: str = may("ops.read")):
@@ -347,8 +444,9 @@ def make_app(svc, auth=None, cms_secret=None, worker=None):
         return {"key": k, "value": svc.s.setting(k)}
 
     @app.get("/api/audit")
-    def audit(user: str = may("ops.read")):
-        return {"entries": svc.audit.entries(limit=200), "verify": svc.audit.verify()}
+    def audit(limit: int = Query(200, ge=1, le=500), offset: int = Query(0, ge=0), q: str = Query("", max_length=200), user: str = may("ops.read")):
+        p = svc.audit.page(q, limit, offset)
+        return {"entries": p["items"], "total": p["total"], "verify": svc.audit.verify()}
 
     @app.get("/api/logs")
     def logs(user: str = may("logs.read")):
@@ -385,7 +483,8 @@ def _service():
         raise SystemExit("Set CURBCUT_TOKENS (python -m curbcut token <user>), or CURBCUT_TRIAL=1 to try it on this machine only.")
     setup()
     svc = Service(store=Store(os.environ.get("CURBCUT_DB", "var/service.db")))
-    return make_app(svc, auth, os.environ.get("CMS_WEBHOOK_SECRET"), Worker(svc))
+    connect(svc.adapters)
+    return make_app(svc, auth, os.environ.get("CMS_WEBHOOK_SECRET"), Worker(svc), os.environ.get("SITE_ORIGIN"))
 
 
 app = _service() if FastAPI and os.environ.get("CURBCUT_SERVICE") == "1" else None

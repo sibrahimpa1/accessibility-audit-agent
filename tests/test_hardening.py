@@ -253,7 +253,7 @@ def test_the_worker_queues_what_the_calendar_asks_for_once():
     clock[0] = S.at(7, 9)
     svc.tick()
     svc.tick()
-    assert sorted(j["kind"] for j in svc.jobs.list()) == ["audit.run", "deadline.check"]
+    assert sorted(j["kind"] for j in svc.jobs.list()) == ["audit.run", "deadline.check", "digest.send"]
 
 
 @pytest.mark.parametrize("k,v", [("verify_after_min", "soon"), ("verify_after_min", True), ("audit_hour", 24), ("audit_weekday", "Someday"),
@@ -286,7 +286,12 @@ def api():
     from curbcut.api import make_app
     svc, _ = make()
     tokens = {u: new_token(u) for u in S.USERS}
-    c = TestClient(make_app(svc, TokenAuth(",".join(t[1] for t in tokens.values())), "whsec"))
+    now = [0.0]
+
+    def clock():  # half a minute between calls, so the limits are out of the way here
+        now[0] += 30
+        return now[0]
+    c = TestClient(make_app(svc, TokenAuth(",".join(t[1] for t in tokens.values())), "whsec", clock=clock))
     return svc, c, lambda u: {"Authorization": "Bearer " + tokens[u][0]}
 
 
@@ -305,6 +310,9 @@ def test_every_route_needs_a_token_except_health(api):
         for m in getattr(r, "methods", None) or []:
             path = r.path.replace("{job_id}", "1").replace("{fid}", "F-logo-alt").replace("{what}", "approve").replace("{k}", "audit_hour")
             code = c.request(m, path, json={}).status_code
+            if (m, path) == ("POST", "/api/feedback"):  # visitors have no token; an empty report is refused
+                assert code == 422
+                continue
             assert code == (200 if path in ("/healthz", "/readyz", "/api/health") else 401), (m, path, code)
 
 

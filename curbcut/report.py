@@ -37,7 +37,11 @@ def rows(conformance, causes, manual=None, focus_issues=None, excepted=()):
     manual, auto = manual or {}, {c["sc"]: c for c in conformance}
     out = []
     for sc, level, name in WCAG:
-        a, m, notes = auto.get(sc), manual.get(sc), []
+        a, m, notes, old = auto.get(sc), manual.get(sc), [], None
+        if m and m.get("stale"):
+            old = m["stale"]["why"]
+            if m["result"] in ("Supports", "Not applicable"):  # a pass has to be earned again; a failure stands
+                m = None
         found = a["status"] if a and a["status"] != "Supports" else None
         checked = a is not None
         if sc == "2.4.3" and focus_issues is not None:
@@ -52,6 +56,8 @@ def rows(conformance, causes, manual=None, focus_issues=None, excepted=()):
                 notes.append(f"{c['title']} ({where})" + (", exception in force" if X.key(c) in excepted else ""))
         if m and m.get("note"):
             notes.append(m["note"])
+        if old:
+            notes.append(f"Test out of date. {old}")
         if m and found:
             result = max(found, m["result"], key=lambda r: RANK[r])
         else:

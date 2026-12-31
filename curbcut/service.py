@@ -23,11 +23,12 @@ import copy
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from contextlib import contextmanager
 
-from . import (audit as A, exceptions as X, fixes as F, focus, gate as G, plan as P, report as Rp, rules as R, site as S)
+from . import (audit as A, browser as Br, digest as Dg, evidence as Ev, exceptions as X, fixes as F, focus, gate as G, plan as P, report as Rp, rules as R, site as S, visitors as V)
 from .platform.adapters import Mock
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
@@ -46,18 +47,22 @@ PERMISSIONS = {
     "statement.sign": ["Client"], "errors.manage": ["Admin"], "settings.edit": ["Admin"],
     "focus.edit": ["Accessibility lead"], "manual.record": ["Accessibility lead"], "exception.propose": ["Accessibility lead"],
     "exception.decide": ["Client"], "gate.open": ["Front-end lead", "Accessibility lead", "Brand owner"], "gate.merge": ["Front-end lead"],
-    "gate.policy": ["Accessibility lead"],
+    "gate.policy": ["Accessibility lead"], "browser.import": ["Accessibility lead", "Front-end lead"],
+    "visitor.read": ["Accessibility lead", "Front-end lead", "Client", "Admin"], "visitor.contact": ["Accessibility lead", "Client"],
+    "visitor.match": ["Accessibility lead"], "visitor.reply": ["Accessibility lead", "Client"],
     "ops.read": ["Accessibility lead", "Front-end lead", "Admin"], "logs.read": ["Admin"], "jobs.run": ["Front-end lead", "Admin"],
     "read": ["Accessibility lead", "Brand owner", "Front-end lead", "Client", "Admin"],
 }
 DEFAULT_SETTINGS = {"audit_weekday": "Mon", "audit_hour": 6, "verify_after_min": 60, "alert_channel": "#accessibility",
-                    "deadline_days": {"critical": 14, "serious": 30, "moderate": 60, "minor": 90}, "gate_policy": dict(G.POLICY)}
+                    "deadline_days": {"critical": 14, "serious": 30, "moderate": 60, "minor": 90}, "gate_policy": dict(G.POLICY),
+                    "reply_days": 3, "visitor_fix_days": 10, "retest_days": Ev.MAX_DAYS}
 ENV = {"CMS webhook": ["CMS_WEBHOOK_SECRET"], "Site fetcher": ["SITE_ORIGIN"], "GitHub": ["GITHUB_TOKEN", "SITE_REPO"], "GitHub checks": ["GITHUB_TOKEN", "SITE_REPO"],
-       "Jira": ["JIRA_URL", "JIRA_TOKEN"], "Slack": ["SLACK_WEBHOOK_URL"], "Email": ["SMTP_URL"], "Claude": ["ANTHROPIC_API_KEY"]}
+       "Jira": ["JIRA_URL", "JIRA_TOKEN"], "Slack": ["SLACK_WEBHOOK_URL"], "Email": ["SMTP_URL", "MAIL_FROM"], "Webhook": ["CURBCUT_WEBHOOK_URL", "CURBCUT_WEBHOOK_SECRET"], "Claude": ["ANTHROPIC_API_KEY"]}
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MAX_PAGE = 1_000_000  # characters of HTML in one published page
 RANK = {"ok": 0, "friction": 1, "hard": 2, "blocked": 3}
 STEP = dict(S.JOURNEY)
+KEEP_CONTACT = 30 * 86400  # how long after a report is closed its email address is kept
 
 
 def fmt(ts):
@@ -80,6 +85,7 @@ def check_setting(k, v):
     ok = {"audit_weekday": lambda: v in WEEKDAYS, "audit_hour": lambda: whole(v, 0, 23), "verify_after_min": lambda: whole(v, 1, 1440),
           "alert_channel": lambda: isinstance(v, str) and re.fullmatch(r"#[a-z0-9_-]{1,79}", v) is not None,
           "deadline_days": lambda: isinstance(v, dict) and set(v) == set(DEFAULT_SETTINGS["deadline_days"]) and all(whole(d, 1, 365) for d in v.values()),
+          "reply_days": lambda: whole(v, 1, 30), "visitor_fix_days": lambda: whole(v, 1, 90), "retest_days": lambda: whole(v, 30, 730),
           "gate_policy": lambda: bool(G.check_policy(v))}
     if not ok[k]():
         raise ValueError(f"{k} can't be set to that value")
@@ -139,7 +145,10 @@ class Service:
         self.jobs.handler("fix.ship")(lambda p, j: self._ship(p))
         self.jobs.handler("deadline.check")(lambda p, j: self._atomic(self._deadlines, p))
         self.jobs.handler("notify")(lambda p, j: self.adapters["Email" if p.get("email") else "Slack"].call(
-            "send", to=p.get("email") or self.s.setting("alert_channel"), text=p["text"]))
+            "send", to=self._address(p["email"]) if p.get("email") else self.s.setting("alert_channel"), text=p["text"]))
+        self.jobs.handler("visitor.reply")(lambda p, j: self._send_reply(p))
+        self.jobs.handler("digest.send")(lambda p, j: self._send_digest(p))
+        self.jobs.handler("hook.send")(lambda p, j: self.adapters["Webhook"].call("send", **p))
 
     # ---------------------------------------------------------------- state that survives a restart
     def _load(self):
@@ -192,6 +201,8 @@ class Service:
             self.run_audit(None, "weekly")
         if t.tm_hour >= 8:
             self.check_deadlines()
+        if WEEKDAYS[t.tm_wday] == self.s.setting("audit_weekday") and t.tm_hour >= max(8, self.s.setting("audit_hour")):
+            self.send_digest()
 
     def _require(self, user, perm):
         try:
@@ -209,6 +220,19 @@ class Service:
 
     def notify(self, text, key, email=None):
         self.jobs.enqueue("notify", {"text": text, "email": email}, key=key)
+
+    def hook(self, event, id, data):
+        """An event for the client's own systems. The id is the same on every attempt, so the receiver can drop repeats."""
+        self.jobs.enqueue("hook.send", {"id": id, "event": event, "data": data, "at": int(self.s.clock())}, key=f"hook:{id}")
+
+    def _address(self, user):
+        """A person's address, from CURBCUT_MAIL_TO ("ruth:ruth@example.com,priya:..."). The stand-in needs none."""
+        if isinstance(self.adapters["Email"], Mock):
+            return user
+        known = dict(x.strip().split(":", 1) for x in os.environ.get("CURBCUT_MAIL_TO", "").split(",") if ":" in x)
+        if user not in known:
+            raise Permanent(f"CURBCUT_MAIL_TO has no address for {user}")
+        return known[user].strip()
 
     # ---------------------------------------------------------------- audits
     def run_audit(self, user, reason="weekly", pages=None, delivery=None):
@@ -249,7 +273,16 @@ class Service:
         now = self.s.clock()
         self.adapters["Site fetcher"].call("fetch", pages=p.get("pages") or list(self.web["pages"]))
         with self.s.tx():
-            return self._record_audit(p, now, A.run(F.copy(self.web)))
+            return self._record_audit(p, now, self.audited())
+
+    def audited(self):
+        """The site audited now, with what a real browser found on it counted in."""
+        res = A.run(F.copy(self.web))
+        runs = {r["path"]: r for r in self.s.list("browser") if r["path"] in self.web["pages"]}
+        if runs:
+            extra = Br.causes(runs, res["findings"], len(self.web["pages"]))
+            res = dict(res, causes=res["causes"] + extra, conformance=Br.join(res["conformance"], extra))
+        return res
 
     def _record_audit(self, p, now, res):
         """Everything one audit changes, saved together: the run, the shipped fixes it checks, alerts,
@@ -288,11 +321,13 @@ class Service:
             self.s.put("alert", aid, {"id": aid, "run": rid, "raised_at": fmt(now), "worse": worse, "new": rec["new"], "change": cause}, status="open")
             names = ", ".join(sorted({R.PEOPLE[w["who"]] for w in worse}))
             self.notify(f"{names} now {worse[0]['to']} at '{worse[0]['step']}' after a change to {worse[0]['path']}", f"alert:{aid}")
+            self.hook("alert.raised", aid, {"step": worse[0]["step"], "path": worse[0]["path"], "people": sorted({w["who"] for w in worse}), "to": worse[0]["to"]})
         for a in self.s.list("alert", status="open"):
             if a["run"] != rid and all(RANK[journey[w["path"]][w["who"]]] <= RANK[w["from"]] for w in a["worse"]):
                 a.update(resolved_at=fmt(now), resolved_by=rid)
                 self.s.put("alert", a["id"], bare(a), status="resolved")
                 self.audit.record("system", "alert.resolved", a["id"], {"run": rid})
+                self.hook("alert.resolved", a["id"] + "-resolved", {"alert": a["id"], "run": rid})
         # deadlines for every open root cause
         dl = self.s.setting("deadline_days")
         open_ids = set()
@@ -307,12 +342,13 @@ class Service:
             if d["_status"] in ("open", "overdue") and d["id"] not in open_ids:
                 d.update(closed=fmt(now), closed_by=rid, on_time=now <= d["due_ts"])
                 self.s.put("deadline", d["id"], bare(d), status="closed")
+        self._visitors_after(res["causes"], rid, now)
         # the statement follows the conformance it describes
         st = self.s.get("statement", "current")
         basis = self._basis(failing)
         if st and st["_status"] == "signed" and st["basis"] != basis:
             st.update(review_reason=f"{rid} found {len(failing)} criteria not met; the signed statement lists {len(st['failing'])}"
-                      if st["failing"] != failing else "an exception or a manual test result changed")
+                      if st["failing"] != failing else self._why_moved(st["basis"], basis))
             self.s.put("statement", "current", bare(st), status="needs review")
             self.notify("The accessibility statement no longer matches the site and needs review.", f"statement:review:{rid}")
         elif st and st["_status"] == "needs review" and st["basis"] == basis:
@@ -439,18 +475,207 @@ class Service:
             self.notify(f"Overdue since {d['due']}: {d['title']} ({d['impact']}, WCAG {d['sc']})" + (f", assigned to {owner}" if owner else ""),
                         f"overdue:{d['id']}", email="ruth")
             self.audit.record("system", "deadline.escalated", d["id"], {"due": d["due"], "to": "ruth"})
+        for r in self.s.list("visitor"):
+            if r["_status"] == "new" and now > r["reply_ts"] and not r.get("late"):
+                self._put_visitor(dict(r, late=True), "new")
+                self.notify(f"{r['id']}: a visitor has waited since {r['at']} for an answer about {r['path']}", f"visitor:late:{r['id']}:{int(r['reply_ts'])}", email="ruth")
+                self.audit.record("system", "visitor.escalated", r["id"], {"to": "ruth"})
+            if r["_status"] == "closed" and r.get("contact") and now - r["closed_ts"] > KEEP_CONTACT:
+                self._put_visitor(dict(r, contact=None), "closed")
+                self.audit.record("system", "visitor.contact_deleted", r["id"], {})
         return {"overdue": [d["id"] for d in late]}
+
+    def _due(self, d):
+        """When a barrier is due: by its impact, and sooner once it has stopped a real visitor."""
+        out = d["opened_ts"] + self.s.setting("deadline_days")[d["impact"]] * 86400
+        met = [r["ts"] for r in self.s.list("visitor") if r.get("cause") == d["id"] and not r.get("gone") and r["_status"] in ("new", "answered")]
+        return min([out] + [t + self.s.setting("visitor_fix_days") * 86400 for t in met])
+
+    def _redate(self, cause):
+        d = self.s.get("deadline", cause)
+        if d and d["_status"] == "open" and not d.get("held_by"):
+            due = self._due(d)
+            if due != d["due_ts"]:
+                self.s.put("deadline", cause, dict(bare(d), due_ts=due, due=day(due)), status="open")
+
+    # ---------------------------------------------------------------- barriers visitors report
+    def _put_visitor(self, r, status):
+        self.s.put("visitor", r["id"], dict(bare(r), status=status), status=status)
+
+    def _visitor(self, vid):
+        r = self.s.get("visitor", vid)
+        if r is None:
+            raise KeyError(vid)
+        return r
+
+    def receive_report(self, data):
+        """From the form on the site. Nobody is signed in, so the text is checked, stripped of personal data
+        and only ever shown as text. The same report sent twice is one report."""
+        got, now = V.check(data, self.web["pages"]), self.s.clock()
+        with self.s.tx():
+            same = next((r for r in self.s.list("visitor") if (r["text"], r["path"], r["contact"]) == (got["text"], got["path"], got["contact"]) and now - r["ts"] < 86400), None)
+            if same:
+                return {"id": same["id"], "duplicate": True}
+            res = self.audited()
+            cause, near = V.match(got, res["causes"])
+            vid = f"V-{self.s.count('visitor') + 1:02d}"
+            r = dict(got, id=vid, at=fmt(now), ts=now, day=iso(now), reply_ts=now + self.s.setting("reply_days") * 86400, near=near, messages=[], matched_by="code" if cause else None)
+            self._link(r, cause, res["causes"])
+            self._put_visitor(r, "new")
+            self.audit.record("visitor", "visitor.reported", vid, {"path": r["path"], "cause": cause})
+            if cause:
+                self._redate(cause)
+            self.notify(f"{vid}: a visitor is stopped on {r['path']}" + (f", {r['title']}" if cause else ", and no open barrier fits"), f"visitor:{vid}")
+            self.hook("visitor.reported", vid, {"path": r["path"], "who": r["who"], "matched": bool(cause)})
+            return {"id": vid, "duplicate": False}
+
+    @staticmethod
+    def _link(r, cause, causes):
+        c = next((c for c in causes if X.key(c) == cause), None)
+        r.update(cause=cause, title=c["title"] if c else None, others=[k for k in V.alike(r["path"], c["rule"], causes) if k != cause] if c else [], gone=None)
+
+    def visitor_facts(self, r):
+        now = iso(self.s.clock())
+        d = self.s.get("deadline", r["cause"]) if r.get("cause") else None
+        held = next((e for e in X.in_force(self.s.list("exception", status="accepted"), now) if e["cause"] == r.get("cause")), None)
+        until = iso(d["due_ts"] - 1) if d else V.by(r["day"], self.s.setting("visitor_fix_days"))
+        return V.facts(r, {"title": r["title"]} if r.get("cause") else None, max(until, now), now, held["instead"] if held else "")
+
+    def visitor_view(self, user, vid):
+        self._require(user, "visitor.read")
+        r = self._visitor(vid)
+        f = self.visitor_facts(r)
+        out = dict(bare(r), facts=f, draft=V.draft(f, V.page_name(r["path"])) if r["_status"] in ("new", "fixed") else None)
+        return self._hide(user, out)
+
+    def _hide(self, user, r):
+        return r if self.roles.can(user, "visitor.contact") else dict(r, contact="hidden" if r.get("contact") else None)
+
+    def match_report(self, user, vid, cause):
+        """A person says which open barrier it was, or that it is none of them (None)."""
+        self._require(user, "visitor.match")
+        with self.s.tx():
+            r = self._visitor(vid)
+            if r["_status"] != "new" and not (r["_status"] == "answered" and not r.get("cause")):
+                raise ValueError("it has been answered already")
+            res, before = self.audited(), r.get("cause")
+            if cause is not None and not any(X.key(c) == cause and r["path"] in c["pages"] for c in res["causes"]):
+                raise ValueError("that barrier isn't open on this page")
+            self._link(r, cause, res["causes"])
+            self._put_visitor(dict(r, matched_by=user), "new")
+            self.audit.record(user, "visitor.matched", vid, {"from": before, "to": cause}, self._who(user))
+            for k in {before, cause} - {None}:
+                self._redate(k)
+
+    def reply_report(self, user, vid, text):
+        """The answer, checked against the facts at the moment of sending."""
+        self._require(user, "visitor.reply")
+        with self.s.tx():
+            r = self._visitor(vid)
+            if r["_status"] not in ("new", "fixed"):
+                raise ValueError("there is nothing to answer")
+            if not r.get("contact"):
+                raise ValueError("this visitor left no address; close the report instead")
+            why = V.problems(text, self.visitor_facts(r))
+            if why:
+                raise ValueError(" ".join(why))
+            n = len(r["messages"])
+            r["messages"].append({"text": text.strip(), "by": USERS[user]["name"], "at": fmt(self.s.clock())})
+            last = r["_status"] == "fixed"
+            self._put_visitor(dict(r, **({"closed_ts": self.s.clock(), "closed": "fixed and told"} if last else {})), "closed" if last else "answered")
+            self.jobs.enqueue("visitor.reply", {"report": vid, "n": n}, key=f"visitor:{vid}:{n}")
+            self.audit.record(user, "visitor.answered", vid, {"message": n + 1}, self._who(user))
+
+    def _send_reply(self, p):
+        """The address is looked up when the mail goes out, so no job keeps it."""
+        r = self._visitor(p["report"])
+        if not r.get("contact"):
+            raise Permanent("the address was deleted")
+        return self.adapters["Email"].call("send", to=r["contact"], text=r["messages"][p["n"]]["text"], subject=f"Your message about {V.page_name(r['path'])}")
+
+    def close_report(self, user, vid, reason):
+        self._require(user, "visitor.reply")
+        if not isinstance(reason, str) or not 3 <= len(reason.split()) or len(reason) > 300:
+            raise ValueError("say why in a few words")
+        with self.s.tx():
+            r = self._visitor(vid)
+            if r["_status"] == "closed":
+                raise ValueError("it is closed already")
+            self._put_visitor(dict(r, closed_ts=self.s.clock(), closed=reason.strip()), "closed")
+            self.audit.record(user, "visitor.closed", vid, {"why": reason.strip()}, self._who(user))
+            if r.get("cause"):
+                self._redate(r["cause"])
+
+    def _visitors_after(self, causes, rid, now):
+        """What an audit means for the people who wrote: their barrier is gone and they are told, or it is back."""
+        for r in self.s.list("visitor"):
+            if not r.get("cause"):
+                continue
+            gone = V.gone(r, causes)
+            if gone and not r.get("gone") and r["_status"] in ("new", "answered"):
+                r["gone"] = rid
+                self._put_visitor(dict(r, **({} if r.get("contact") else {"closed_ts": now, "closed": "fixed"})), "fixed" if r.get("contact") else "closed")
+                self.audit.record("system", "visitor.fixed", r["id"], {"run": rid})
+            elif not gone and r.get("gone"):
+                r.update(gone=None, back=rid, reply_ts=now + self.s.setting("reply_days") * 86400, late=False)
+                self._put_visitor(r, "new")
+                self.audit.record("system", "visitor.back", r["id"], {"run": rid})
+                self.notify(f"{r['id']}: the barrier a visitor reported is back on {r['path']}", f"visitor:back:{r['id']}:{rid}")
+
+    # ---------------------------------------------------------------- results from a real browser
+    def import_browser(self, user, data):
+        """axe-core's JSON for one or more pages. The latest result of a page replaces the one before."""
+        self._require(user, "browser.import")
+        runs = Br.read(data, self.web["pages"])
+        with self.s.tx():
+            now, out = self.s.clock(), []
+            for path, r in runs.items():
+                self.s.put("browser", path, dict(r, at=fmt(now), by=USERS[user]["name"], stamp=Br.stamp(self.web, path)))
+            found = A.run_site(self.web)[0]
+            for path, r in runs.items():
+                m = Br.merge(r, found)
+                out.append({"path": path, "both": m["both"], "only_browser": len(m["extra"]), "doubt": m["doubt"], "unsure": len(r["unsure"])})
+            self.audit.record(user, "browser.imported", ",".join(sorted(runs))[:300], {"pages": len(runs), "new": sum(x["only_browser"] for x in out)}, self._who(user))
+            digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
+            self.run_audit(None, "browser", sorted(runs), digest)
+            return out
+
+    def browser_view(self):
+        """Every imported result, and whether the page has changed since the browser saw it."""
+        found = A.run_site(self.web)[0]
+        return [dict({k: r[k] for k in ("path", "tool", "version", "at", "by")}, changed=r["stamp"] != Br.stamp(self.web, r["path"]), **Br.merge(r, found), unsure=r["unsure"])
+                for r in self.s.list("browser") if r["path"] in self.web["pages"]]
+
+    # ---------------------------------------------------------------- the week in one message
+    def send_digest(self):
+        d = iso(self.s.clock())
+        return self.jobs.enqueue("digest.send", {"day": d}, key=f"digest:{d}")
+
+    def _send_digest(self, p):
+        """Kept as sent. Each channel is its own job, so a mail server that is down doesn't repeat the Slack message."""
+        with self.s.tx():
+            d = Dg.build(self, self.s.clock())
+            self.s.put("digest", p["day"], dict(d, id=p["day"]))
+            text = Dg.text(d)
+            self.notify(text, f"digest:slack:{p['day']}")
+            self.notify(text, f"digest:mail:{p['day']}", email="ruth")
+            self.hook("digest", f"digest-{p['day']}", d)
+        return {"lines": len(d["lines"])}
 
     # ---------------------------------------------------------------- the statement
     def current(self):
         last = self.s.last("run")
-        res = A.run(F.copy(self.web))
+        res = self.audited()
         return res, last, Rp.flat(self.statement_doc(res))
 
     def _basis(self, failing):
         """What a statement rests on. When any of it changes, the signature no longer covers the site."""
         return {"failing": failing, "exceptions": sorted(e["id"] for e in X.in_force(self.s.list("exception", status="accepted"), iso(self.s.clock()))),
-                "manual": {m["sc"]: m["result"] for m in sorted(self.s.list("manual"), key=lambda m: m["sc"])}}
+                "manual": {sc: m["result"] for sc, m in sorted(self.tested().items()) if Ev.counts(m)}}
+
+    def _why_moved(self, was, now):
+        lost = [sc for sc in was["manual"] if sc not in now["manual"]]
+        return f"the test of {', '.join(lost[:3])}{' and others' if len(lost) > 3 else ''} is out of date" if lost else "an exception or a manual test result changed"
 
     def _review_statement(self, why):
         st = self.s.get("statement", "current")
@@ -459,11 +684,11 @@ class Service:
             self.s.put("statement", "current", bare(st), status="needs review")
 
     def rows(self, res=None):
-        res = res or A.run(F.copy(self.web))
+        res = res or self.audited()
         on = X.in_force(self.s.list("exception", status="accepted"), iso(self.s.clock()))
         _, roots = A.run_site(self.web)
         issues = {p: focus.compare(e, roots[p], self.web["css"]) for p, e in self.contracts().items() if p in roots}
-        return Rp.rows(res["conformance"], res["causes"], {m["sc"]: m for m in self.s.list("manual")}, issues, {e["cause"] for e in on})
+        return Rp.rows(res["conformance"], res["causes"], self.tested(), issues, {e["cause"] for e in on})
 
     def statement_doc(self, res):
         now = iso(self.s.clock())
@@ -632,7 +857,7 @@ class Service:
         self.s.put("exception", e["id"], dict(bare(e), status=status), status=status)
 
     def _cause(self, key, res=None):
-        res = res or A.run(F.copy(self.web))
+        res = res or self.audited()
         cause = next((c for c in res["causes"] if X.key(c) == key), None)
         if cause is None:
             raise KeyError(key)
@@ -699,7 +924,7 @@ class Service:
         """The barrier is owed a fix by its normal date again."""
         d = self.s.get("deadline", e["cause"])
         if d and d.get("held_by") == e["id"] and d["_status"] == "open":
-            due = d["opened_ts"] + self.s.setting("deadline_days")[d["impact"]] * 86400
+            due = self._due(d)
             self.s.put("deadline", e["cause"], dict({k: v for k, v in bare(d).items() if k != "held_by"}, due_ts=due, due=day(due)), status="open")
 
     def _close_exceptions(self, res, now):
@@ -720,9 +945,20 @@ class Service:
         if result != "Supports" and len(note.split()) < 3:
             raise ValueError("say what you found in a few words")
         with self.s.tx():
-            self.s.put("manual", sc, {"sc": sc, "result": result, "note": note.strip(), "by": USERS[user]["name"], "at": fmt(self.s.clock())})
+            self.s.put("manual", sc, {"sc": sc, "result": result, "note": note.strip(), "by": USERS[user]["name"], "at": fmt(self.s.clock()), "day": iso(self.s.clock()),
+                                         "seen": Ev.snapshot(Ev.Site(self.web), sc)})
             self.audit.record(user, "manual.recorded", sc, {"to": result}, self._who(user))
             self._review_statement(f"WCAG {sc} was tested")
+
+    def tested(self):
+        """Every recorded test, with why it no longer counts where the site moved on."""
+        return Ev.settle({m["sc"]: bare(m) for m in self.s.list("manual")}, Ev.Site(self.web), iso(self.s.clock()), self.s.setting("retest_days", Ev.MAX_DAYS))
+
+    def test_queue(self):
+        """What a person tests next, and the elements to look at on each page."""
+        site = Ev.Site(self.web)
+        runs = {r["path"]: r for r in self.s.list("browser")}
+        return [dict(q, look={p: site.lines(q["sc"], p)[:20] for p in q["pages"]}) for q in Ev.queue(self.rows(), self.tested(), site, [p for p, _ in S.JOURNEY], Br.unsure(runs))]
 
     def plan(self, user, hours, must=()):
         self._require(user, "read")
