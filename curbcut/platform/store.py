@@ -1,6 +1,5 @@
-"""SQLite store. One schema file, applied in order; the same SQL runs on Postgres with the
-types noted in schema comments. Records are JSON documents in typed collections, so each product
-keeps its own domain model and still gets history, search by status and a single backup file."""
+"""SQLite store. Records are JSON documents in typed collections, with a version for optimistic
+locking. Schema changes are numbered steps, each run once in the same transaction as its number."""
 import json
 import os
 import sqlite3
@@ -8,6 +7,7 @@ import threading
 import time
 from contextlib import contextmanager
 
+# Version 7 of the database. Later changes are the numbered steps under it.
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS records (
         collection TEXT NOT NULL, id TEXT NOT NULL, status TEXT, data TEXT NOT NULL,
@@ -28,6 +28,24 @@ SCHEMA = [
 ]
 
 
+def _lease(db):
+    if "lease_until" not in {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}:
+        db.execute("ALTER TABLE jobs ADD COLUMN lease_until REAL")
+
+
+def _append_only(db):
+    for what in ("UPDATE", "DELETE"):
+        db.execute(f"CREATE TRIGGER IF NOT EXISTS audit_no_{what.lower()} BEFORE {what} ON audit BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END")
+
+
+MIGRATIONS = [(8, _lease), (9, _append_only)]
+
+
+def like(q):
+    """A LIKE pattern that finds q as written: its % and _ are plain characters."""
+    return "%" + q.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+
 class Conflict(Exception):
     """Someone else saved the record first."""
 
@@ -46,13 +64,18 @@ class Store:
         self.migrate()
 
     def migrate(self):
-        with self.lock:
+        with self.tx():
             for sql in SCHEMA:
                 self.db.execute(sql)
-            if "lease_until" not in {r["name"] for r in self.db.execute("PRAGMA table_info(jobs)")}:
-                self.db.execute("ALTER TABLE jobs ADD COLUMN lease_until REAL")
             if not self.db.execute("SELECT 1 FROM schema_version").fetchone():
                 self.db.execute("INSERT INTO schema_version VALUES (?)", (len(SCHEMA),))
+            done = self.db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+            if done > MIGRATIONS[-1][0]:
+                raise RuntimeError(f"the database is at version {done}, newer than this release")
+            for version, step in MIGRATIONS:
+                if version > done:
+                    step(self.db)
+                    self.db.execute("UPDATE schema_version SET version=?", (version,))
 
     @contextmanager
     def tx(self):
@@ -109,6 +132,17 @@ class Store:
             q, a = q + " AND status=?", a + [status]
         rows = self.x(q + " ORDER BY created_at, rowid LIMIT ?", a + [limit]).fetchall()
         return [dict(json.loads(r["data"]), _status=r["status"], _version=r["version"]) for r in rows]
+
+    def page(self, collection, status=None, q="", limit=50, offset=0):
+        """One page of records, newest first, and how many match in all."""
+        where, a = "collection=?", [collection]
+        if status:
+            where, a = where + " AND status=?", a + [status]
+        if q:
+            where, a = where + " AND data LIKE ? ESCAPE '!'", a + [like(q)]
+        total = self.x(f"SELECT COUNT(*) FROM records WHERE {where}", a).fetchone()[0]
+        rows = self.x(f"SELECT * FROM records WHERE {where} ORDER BY rowid DESC LIMIT ? OFFSET ?", a + [limit, offset]).fetchall()
+        return {"total": total, "items": [dict(json.loads(r["data"]), _status=r["status"], _version=r["version"]) for r in rows]}
 
     def counts(self, collection):
         return {r[0] or "none": r[1] for r in self.x("SELECT status, COUNT(*) FROM records WHERE collection=? GROUP BY status", (collection,))}

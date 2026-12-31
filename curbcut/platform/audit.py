@@ -1,7 +1,9 @@
-"""Append-only audit log. Each entry carries the hash of the one before it, so editing or deleting
+"""Append-only audit log: the database refuses to change or delete an entry. Each entry carries the hash of the one before it, so editing or deleting
 any past entry breaks every hash after it and verify() names the first broken entry."""
 import hashlib
 import json
+
+from .store import like
 
 GENESIS = "0" * 64
 
@@ -32,6 +34,14 @@ class Audit:
             q, a = q + " WHERE target=?", [target]
         rows = self.s.x(q + " ORDER BY seq DESC LIMIT ?", a + [limit]).fetchall()
         return [dict(r, detail=json.loads(r["detail"])) for r in rows]
+
+    def page(self, q="", limit=50, offset=0):
+        where, a = "1=1", []
+        if q:
+            where, a = "actor LIKE ? ESCAPE '!' OR action LIKE ? ESCAPE '!' OR target LIKE ? ESCAPE '!'", [like(q)] * 3
+        total = self.s.x(f"SELECT COUNT(*) FROM audit WHERE {where}", a).fetchone()[0]
+        rows = self.s.x(f"SELECT * FROM audit WHERE {where} ORDER BY seq DESC LIMIT ? OFFSET ?", a + [limit, offset]).fetchall()
+        return {"total": total, "items": [dict(r, detail=json.loads(r["detail"])) for r in rows]}
 
     def verify(self):
         prev = GENESIS

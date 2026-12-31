@@ -57,6 +57,11 @@ class Jobs:
             q, a = q + " WHERE status=?", [status]
         return [self._row(r) for r in self.s.x(q + " ORDER BY id DESC LIMIT ?", a + [limit]).fetchall()]
 
+    def page(self, status=None, limit=50, offset=0):
+        where, a = ("WHERE status=?", [status]) if status else ("", [])
+        total = self.s.x(f"SELECT COUNT(*) FROM jobs {where}", a).fetchone()[0]
+        return {"total": total, "items": [self._row(r) for r in self.s.x(f"SELECT * FROM jobs {where} ORDER BY id DESC LIMIT ? OFFSET ?", a + [limit, offset]).fetchall()]}
+
     def waiting(self):
         return [self._row(r) for r in self.s.x("SELECT * FROM jobs WHERE status IN ('queued','retry') ORDER BY id").fetchall()]
 
