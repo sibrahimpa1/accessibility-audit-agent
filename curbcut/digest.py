@@ -30,7 +30,7 @@ def build(svc, now):
     new, gone = sum(len(r["new"]) for r in since), sum(r["gone"] for r in since)
     lines = []
     if new or gone:
-        lines.append(f"{_n(new, 'new finding')}, {gone} cleared")
+        lines.append(", ".join(([_n(new, "new finding")] if new else []) + ([_n(gone, "finding") + " cleared"] if gone else [])))
     if alerts:
         lines.append(f"{_n(len(alerts), 'step')} of the booking worse than before")
     if late:
@@ -57,4 +57,5 @@ def text(d):
     if d["score"] is None:
         return d["first"]
     move = "" if d["score"] == d["was"] else f", {'up' if d['score'] > d['was'] else 'down'} from {d['was']}"
-    return "\n".join([f"Accessibility this week: score {d['score']}{move}. {d['through']} of {d['groups']} groups can book.", *("- " + x for x in d["lines"]), f"First: {d['first']}."])
+    last = "Nothing is waiting." if d["first"] == "Nothing is waiting" else f"First: {d['first']}."
+    return "\n".join([f"Accessibility this week: score {d['score']}{move}. {d['through']} of {d['groups']} groups can book.", *("- " + x for x in d["lines"]), last])

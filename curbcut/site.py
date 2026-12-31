@@ -179,6 +179,30 @@ PULLS = [  # open pull requests on the site's own repository, for the gate
 ]
 
 
+# Reports waiting on the day of the audit, and how the booking page looked when it was last tested by hand
+VOICES = [
+    {"path": "/book", "who": "keyboard", "day": "2026-12-03", "contact": "m.rowe@example.com", "text": "I can't pick a date with the keyboard, the calendar never opens when I press enter."},
+    {"path": "/checkout", "who": "low-vision", "day": "2026-12-01", "contact": "ada@example.com", "text": "I tried to zoom in on my phone to read the total and pinch does nothing."},
+    {"path": "/", "who": "deaf", "day": "2026-12-02", "contact": "j.lind@example.com", "text": "The crossing video has no subtitles so I don't know what is said."},
+    {"path": "/news/new-vessel", "who": "screen-reader", "day": "2026-12-03", "contact": "", "text": "A picture there is read as a file name."},
+    {"path": "/account/login", "who": "cognitive", "day": "2026-12-04", "contact": "sam.k@example.com", "text": "I forget my password every time and the reset mail never comes."},
+]
+OLD_DATE = ('<div class="datepick" onclick="openCalendar()">Choose a date</div>', '<label for="day">Date</label><input id="day" type="date">')
+# What axe-core 4.11 would report for two pages in a browser, with the scripts running
+AXE = [
+    {"url": "https://saltmarsh-ferries.example/account/login", "testEngine": {"name": "axe-core", "version": "4.11.0"}, "passes": [{"id": "target-size"}, {"id": "label"}],
+     "violations": [{"id": "autocomplete-valid", "impact": "serious", "tags": ["cat.forms", "wcag21aa", "wcag135"], "help": "Sign-in fields don't say what they are for",
+                     "nodes": [{"html": '<input id="email" type="email">', "target": ["#email"], "failureSummary": "Fix any of the following:\n  the autocomplete attribute is missing"}]}],
+     "incomplete": []},
+    {"url": "https://saltmarsh-ferries.example/book", "testEngine": {"name": "axe-core", "version": "4.11.0"}, "passes": [{"id": "document-title"}],
+     "violations": [{"id": "button-name", "impact": "critical", "tags": ["wcag2a", "wcag412"], "help": "Buttons must have discernible text",
+                     "nodes": [{"html": '<button type="button" class="icon-btn" data-ready="">', "target": [".icon-btn"], "failureSummary": "Fix any of the following:\n  Element does not have inner text"}]},
+                    {"id": "nested-interactive", "impact": "serious", "tags": ["wcag2a", "wcag412"], "help": "The open calendar puts buttons inside a button",
+                     "nodes": [{"html": '<div role="button" class="cal-day">', "target": [".cal-day"], "failureSummary": "Fix any of the following:\n  Element has focusable descendants"}]}],
+     "incomplete": [{"id": "color-contrast-enhanced", "impact": "serious", "tags": ["wcag1413"], "help": "Content on hover", "nodes": [{"html": '<div class="cal-tip">', "target": [".cal-tip"]}]}]},
+]
+
+
 def site():
     """A fresh copy of the site, so fixes can be tried on it without touching the original."""
     return {"pages": dict(PAGES), "css": CSS}

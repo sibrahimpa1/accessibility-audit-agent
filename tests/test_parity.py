@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from curbcut import audit, check, dom, exceptions as X, fixes as F, focus, gate, plan, report, sitebuild, site as S
+from curbcut import audit, browser as Br, check, dom, evidence as Ev, exceptions as X, fixes as F, focus, gate, plan, report, sitebuild, site as S, visitors as V
 from curbcut import rules as R
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -195,3 +195,60 @@ def test_report_and_statement_match():
 def test_people_and_rules_come_from_one_place():
     t = sitebuild.tables()
     assert t["people"] == R.PEOPLE and len(t["wcag"]) == 55
+
+
+RESULTS = ("Supports", "Partially supports", "Does not support", "Not applicable")
+
+
+def test_expired_tests_and_the_queue_match():
+    rnd, cases, want = random.Random(3), [], []
+    odd = lambda: {"pages": {p: "".join(rnd.choice(BITS) for _ in range(rnd.randint(3, 25))) for p in ("/", "/x", "/checkout")}, "css": rnd.choice(("", SHEET, S.CSS, "/* open"))}  # noqa: E731
+    shipped = F.apply_all(RES["web"], FIXES)
+    pairs = [(RES["web"], RES["web"]), (RES["web"], shipped), (shipped, RES["web"]), (RES["web"], gate.head_of(RES["web"], S.PULLS[0]["edits"]))] + [(odd(), odd()) for _ in range(60)]
+    for was, web in pairs:
+        results = {sc: rnd.choice(RESULTS) for sc in Ev.GUIDE}
+        day = rnd.choice(("2026-11-26", "2025-11-26"))
+        unsure = [{"sc": "1.4.13", "path": "/"}, {"sc": "2.4.4", "path": "/nope"}]
+        before, site = Ev.Site(was), Ev.Site(web)
+        manual = {sc: {"sc": sc, "result": results[sc], "day": day, "by": "P", "seen": Ev.snapshot(before, sc)} for sc in Ev.GUIDE}
+        settled = Ev.settle(manual, site, "2026-12-04", 365)
+        some = {sc: m for i, (sc, m) in enumerate(settled.items()) if i % 3}
+        rows = report.rows([], [], settled)
+        want.append({"settled": settled, "queue": Ev.queue(rows, some, site, STEPS, unsure), "rows": rows})
+        cases.append({"kind": "evidence", "was": was, "web": web, "results": results, "day": day, "today": "2026-12-04", "rows": rows, "steps": STEPS, "unsure": unsure})
+    for w, g in zip(plain(want), js(cases)):
+        for part in w:
+            assert g.get(part) == w[part], (part, g.get("stack"))
+
+
+def test_visitor_reports_match():
+    rnd, cases, want = random.Random(9), [], []
+    bits = [t for _, _, t, _ in V.CASES] + ["mail me at a.b@example.co.uk", "call +44 (0)20 7946 0018 now", "card 4111-1111-1111-1111", "é ünï \u00a0 x", "", "TABLE Columns zoom"]
+    for _ in range(200):
+        r = {"path": rnd.choice(list(S.PAGES)), "who": rnd.choice([None, *R.PEOPLE]), "text": " ".join(rnd.sample(bits, 2))}
+        causes = rnd.sample(RES["causes"], rnd.randint(1, len(RES["causes"])))
+        cases.append({"kind": "voice", "report": r, "causes": causes})
+        r = dict(r, text=V.clean(r["text"]))
+        want.append([r["text"], V.match(r, causes), V.gone(dict(r, cause=X.key(causes[0])), causes[1:])])
+    for kind in ("open", "looking", "fixed"):
+        for until, today in (("2026-12-18", "2026-12-04"), ("2027-01-03", "2026-12-20"), ("2028-02-29", "2028-02-01")):
+            f = {"kind": kind, "title": "Video has no captions", "until": until, "today": today, "instead": rnd.choice(("", "Call us."))}
+            texts = [t for t, _ in V.REPLIES] + [f"Thank you for telling us about it, we expect it on {d}." for d in (
+                "3 January", "Jan 3rd, 2027", "03.01.27", "3/1", "31 February", "29 Feb", "29 February 2028", "2027-01-03", "2027-13-01", "18th of December", "99/99/99", "0/0/0", "1 May 0000")]
+            for t in texts:
+                cases.append({"kind": "reply", "text": t, "facts": f, "path": "/book/passengers"})
+                want.append([V.problems(t, f), V.draft(f, V.page_name("/book/passengers"))])
+    for c, w, g in zip(cases, plain(want), js(cases)):
+        assert g == w, c
+
+
+def test_browser_results_match():
+    odd = [{"url": "http://h/x%C3%A9?q#/z", "violations": []}, {"url": "/book/", "violations": [None, {"id": 5, "tags": ["wcag412"], "nodes": [None, {"html": None, "target": [["a"], "b"]}, {"html": "<p", "target": "x"}]}], "incomplete": None, "passes": "x"},
+           {"url": "https://h", "violations": [{"id": "image-alt", "impact": "odd", "tags": ["wcag111"], "nodes": [{"html": '<img  height="40" src="/img/logo.svg" WIDTH=160 loading=lazy>', "failureSummary": "Fix all of the following: x"}] * 2}], "passes": [{"id": "link-name"}, {"id": "label"}, {"id": None}]}]
+    for data in (S.AXE, odd[1:], [odd[1]], S.AXE + odd[1:]):
+        runs = Br.read(data, RES["web"]["pages"])
+        cs = Br.causes(runs, RES["findings"], len(RES["web"]["pages"]))
+        want = plain([runs, [Br.merge(r, RES["findings"]) for r in runs.values()], cs, [[c["sc"], c["status"], c["pages"]] for c in Br.join(audit.conformance(RES["findings"]), cs)], Br.unsure(runs)])
+        got = js([{"kind": "axe", "data": data, "web": RES["web"]}])[0]
+        assert got == want, got
+    assert "isn't a page" in js([{"kind": "axe", "data": odd[0], "web": RES["web"]}])[0]["error"]

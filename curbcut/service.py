@@ -48,7 +48,7 @@ PERMISSIONS = {
     "focus.edit": ["Accessibility lead"], "manual.record": ["Accessibility lead"], "exception.propose": ["Accessibility lead"],
     "exception.decide": ["Client"], "gate.open": ["Front-end lead", "Accessibility lead", "Brand owner"], "gate.merge": ["Front-end lead"],
     "gate.policy": ["Accessibility lead"], "browser.import": ["Accessibility lead", "Front-end lead"],
-    "visitor.read": ["Accessibility lead", "Front-end lead", "Client", "Admin"], "visitor.contact": ["Accessibility lead", "Client"],
+    "visitor.read": ["Accessibility lead", "Brand owner", "Front-end lead", "Client", "Admin"], "visitor.contact": ["Accessibility lead", "Client"],
     "visitor.match": ["Accessibility lead"], "visitor.reply": ["Accessibility lead", "Client"],
     "ops.read": ["Accessibility lead", "Front-end lead", "Admin"], "logs.read": ["Admin"], "jobs.run": ["Front-end lead", "Admin"],
     "read": ["Accessibility lead", "Brand owner", "Front-end lead", "Client", "Admin"],
@@ -1010,8 +1010,10 @@ def demo_run():
     pull request at 14:00 (GitHub times out once and the job retries with the same branch); the
     re-audit at 15:00 confirms them; Ruth signs the statement. Wed 9 Dec: a marketer publishes a
     winter-code box built from a div; the page is audited within a minute and keyboard users are
-    blocked at 'Choose route and date'; the statement is marked for review; Tom swaps it for a
-    button by noon and the alert closes. Sat 19 Dec: the captions ticket is a day overdue and
+    blocked at 'Choose route and date'; a visitor reports it and is answered within the hour; the
+    statement is marked for review; Tom swaps it for a button by noon, the alert closes and the
+    visitor is told. Tue 15 Dec: Priya tests with a keyboard; the pull request merged on Wednesday
+    puts those tests out of date, and she repeats them on Monday. Sat 19 Dec: the captions ticket is a day overdue and
     escalated to Ruth. Mon 21 Dec: captions are published, the last critical cause closes, and the statement
     is signed again."""
     from .platform import logs
@@ -1060,14 +1062,26 @@ def demo_run():
         if d in (7, 14, 21, 28):
             until(at(d, 6))
             svc.run_audit(None, "weekly")
+            until(at(d, 8))
+            svc.send_digest()
         if d == 9:
             until(at(9, 10, 20))
             clean_book = svc.web["pages"]["/book"]
             svc.cms_published("/book", "Leo (marketing)", clean_book.replace('<button type="submit"', PROMO + '<button type="submit"', 1))
+            until(at(9, 11))
+            heard = svc.receive_report({"path": "/book", "who": "keyboard", "text": "I can't apply the winter code with the keyboard, tab jumps over it.", "contact": "visitor@example.com"})["id"]
+            until(at(9, 11, 20))
+            svc.reply_report("priya", heard, svc.visitor_view("priya", heard)["draft"])
             until(at(9, 11, 50))
             svc.cms_published("/book", "Tom Becker", clean_book.replace(
                 '<button type="submit"', '<button type="button" class="btn-ghost" onclick="applyWinterCode()">Apply winter code</button>\n<button type="submit"', 1))
             attempt(svc.update_setting, "tom", "verify_after_min", 30)
+            until(at(9, 12, 15))
+            svc.reply_report("priya", heard, svc.visitor_view("priya", heard)["draft"])
+        if d == 15:
+            until(at(15, 10))
+            for sc in ("2.1.1", "2.1.2", "2.4.7", "3.2.2", "3.3.8"):
+                svc.record_manual("priya", sc, "Supports")
         if d == 14:
             until(at(14, 10))
             captions = next(x["id"] for x in svc.s.list("deadline") if x["id"].startswith("video-caption"))
@@ -1093,6 +1107,9 @@ def demo_run():
         until(at(d, 8))
         svc.check_deadlines()
         if d == 21:
+            until(at(21, 9, 30))
+            for sc in [x for x, m in svc.tested().items() if m.get("stale")]:  # the home page changed on Wednesday
+                svc.record_manual("priya", sc, "Supports")
             until(at(21, 10))
             home = svc.web["pages"]["/"]
             svc.cms_published("/", "Harbour Media (captions vendor)", home.replace(

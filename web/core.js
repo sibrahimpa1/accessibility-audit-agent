@@ -860,13 +860,16 @@
   function rows(conf, cs, manual, issues, excepted) {
     const auto = Object.fromEntries(conf.map(c => [c.sc, c])); manual = manual || {}; excepted = new Set(excepted || []);
     return K.wcag.map(([sc, level, nm]) => {
-      const a = auto[sc], m = manual[sc], notes = []; let found = a && a.status !== "Supports" ? a.status : null, checked = !!a;
+      const a = auto[sc], notes = []; let m = manual[sc], old = null;
+      if (m && m.stale) { old = m.stale.why; if (m.result === "Supports" || m.result === "Not applicable") m = null; } // a pass has to be earned again; a failure stands
+      let found = a && a.status !== "Supports" ? a.status : null, checked = !!a;
       if (sc === "2.4.3" && issues) {
         checked = true; const bad = Object.keys(issues).filter(p => issues[p].length);
         if (bad.length) { found = "Partially supports"; notes.push("Focus order differs from the expected order on " + bad.join(", ")); }
       }
       cs.forEach(c => { if (c.sc === sc && found) notes.push(`${c.title} (${c.scope === "sitewide" ? "every page" : c.pages.join(", ")})` + (excepted.has(causeKey(c)) ? ", exception in force" : "")); });
       if (m && m.note) notes.push(m.note);
+      if (old) notes.push("Test out of date. " + old);
       const result = m && found ? (RRANK[m.result] > RRANK[found] ? m.result : found) : found || (m ? m.result : checked ? "Automated checks pass" : "Not evaluated");
       const how = (checked ? ["Automated"] : []).concat(m ? [(checked ? "tested by " : "Tested by ") + m.by] : []).join(" and ") || "Not tested";
       return { sc, level, name: nm, clause: K.new22.includes(sc) ? null : "9." + sc, result, how, remarks: notes.join("; ") };
@@ -931,5 +934,5 @@
     return Object.assign({}, fx, { ops: [["css", old, old.split("color:" + sw.before).join("color:" + colour)]], swatch: Object.assign({}, sw, { after: colour }) });
   }
 
-  return { init, numbered, parse, walk, runSite, causes, score, screenReader, stops, record, orderDiff, journey, conformance, headOf, evaluate, match, plan, problems, state, inForce, blocksStep, causeKey, rows, standing, toCsv, toHtml, statementDoc, longDate, applyFix, recolour, validHex, contrast, key, ks, checkPage, parseCss, OWN, ownPage, groupsOf, offer, fixedCopy, framed };
+  return { init, table: k => K[k], get, focusable, allText, squash, sorted, RAW, cmp, rank: RANK, numbered, parse, walk, runSite, causes, score, screenReader, stops, record, orderDiff, journey, conformance, headOf, evaluate, match, plan, problems, state, inForce, blocksStep, causeKey, rows, standing, toCsv, toHtml, statementDoc, longDate, applyFix, recolour, validHex, contrast, key, ks, checkPage, parseCss, OWN, ownPage, groupsOf, offer, fixedCopy, framed };
 });

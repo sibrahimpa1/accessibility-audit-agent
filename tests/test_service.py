@@ -70,7 +70,7 @@ def test_statement_follows_conformance(run):
 def test_overdue_captions_escalated_to_the_client(run):
     d = [x for x in run.s.list("deadline") if x["id"].startswith("video-caption")][0]
     assert d["due"] == "18 Dec" and d["overdue_since"] == "Sat 19 Dec 08:00" and d["on_time"] is False and d["_status"] == "closed"
-    mails = run.adapters["Email"].calls
+    mails = [m for m in run.adapters["Email"].calls if m["to"] == "ruth" and not m["text"].startswith("Accessibility this week")]
     assert len(mails) == 1 and mails[0]["to"] == "ruth" and "Harbour Media" in mails[0]["text"]
     assert all(x["on_time"] for x in run.s.list("deadline") if not x["id"].startswith("video-caption"))
 
@@ -163,3 +163,14 @@ def test_api():
     assert c.get("/api/deadlines", headers={"X-User": "ruth"}).json()
     assert c.get("/api/jobs", headers={"X-User": "sam"}).status_code == 200
     assert c.get("/api/health").json()["audit"]["ok"]
+
+
+def test_the_visitor_is_answered_and_told_the_same_morning(run):
+    v = run.s.get("visitor", "V-01")
+    assert v["title"] == "Control can't be reached by keyboard" and v["_status"] == "closed" and v["closed"] == "fixed and told"
+    assert [m["at"] for m in v["messages"]] == ["Wed 9 Dec 11:20", "Wed 9 Dec 12:15"]
+
+
+def test_a_merge_puts_the_keyboard_tests_out_of_date(run):
+    weeks = [d["lines"] for d in run.s.list("digest")]
+    assert len(weeks) == 4 and any("out of date" in x and "2.1.1" in x for x in weeks[2]) and not any("out of date" in x for x in weeks[1])

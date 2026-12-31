@@ -1,7 +1,7 @@
 """Evals against planted truth: every planted barrier found, nothing reported that wasn't planted,
 control pages clean of page-level findings, contrast maths against WCAG reference values, planted
-bad drafts caught, every fix proved, and the workflow guardrails."""
-from . import audit, dom, fixes as F, focus, gate, review as Rv, site as S
+bad drafts caught, every fix proved, visitor reports matched, false answers to visitors refused, and the workflow guardrails."""
+from . import audit, dom, exceptions as X, fixes as F, focus, gate, review as Rv, site as S, visitors as V
 
 CONTRAST_CASES = [("#767676", "#ffffff", 4.54), ("#777777", "#ffffff", 4.48), ("#000000", "#ffffff", 21.0),
                   ("#ffffff", "#ffd166", 1.44), ("#0b6e69", "#ffffff", 6.09)]
@@ -36,6 +36,21 @@ def gate_cases(res, fixes):
         out.append({"number": p["number"], "title": p["title"], "expected": GATE_CASES[p["number"]], "got": r["verdict"],
                     "ok": r["verdict"] == GATE_CASES[p["number"]] and clean})
     return out
+
+
+def visitor_cases(causes):
+    """Each report is matched to the barrier a person chose, or left for a person when none is clear."""
+    out = []
+    for path, who, text, want in V.CASES:
+        cause, _ = V.match({"path": path, "who": who, "text": V.clean(text)}, causes)
+        got = next((c["rule"] for c in causes if X.key(c) == cause), None)
+        out.append({"text": text, "expected": want, "got": got, "ok": got == want})
+    return out
+
+
+def reply_cases():
+    facts = {"kind": "open", "title": "Control can't be reached by keyboard", "until": "2026-12-18", "today": "2026-12-04", "instead": ""}
+    return [{"text": t, "expected_ok": ok, "problems": V.problems(t, facts), "ok": (not V.problems(t, facts)) == ok} for t, ok in V.REPLIES]
 
 
 def _raises(fn, exc=Exception):
@@ -90,9 +105,9 @@ def run():
     after = audit.run(F.apply_all(res["web"], fixes))
     proofs = [{"fix": f["id"], "resolves": len(f["resolves"]), "introduces": len(f["introduces"]),
                "ok": f["ticket"] or (f["resolves"] and not f["introduces"])} for f in fixes]
-    guards, gates = guardrails(), gate_cases(res, fixes)
+    guards, gates, visitors, replies = guardrails(), gate_cases(res, fixes), visitor_cases(res["causes"]), reply_cases()
     ok = (not missed and not extra and not control_own and all(c["ok"] for c in contrast) and all(d["ok"] for d in drafts)
-          and all(p["ok"] for p in proofs) and all(guards.values()) and all(x["ok"] for x in gates))
+          and all(p["ok"] for p in proofs) and all(guards.values()) and all(x["ok"] for x in gates + visitors + replies))
     return {"planted": len(S.PLANTED), "found": len(S.PLANTED & got), "missed": missed, "extra": extra,
             "control_pages": S.CONTROL, "control_own": control_own, "contrast": contrast, "drafts": drafts, "proofs": proofs,
-            "after_open": sorted({f["rule"] for f in after["findings"]}), "guardrails": guards, "gate": gates, "ok": ok}
+            "after_open": sorted({f["rule"] for f in after["findings"]}), "guardrails": guards, "gate": gates, "visitors": visitors, "replies": replies, "ok": ok}

@@ -13,9 +13,9 @@ SHEET = "site.css"
 MEDIA, FORM = {"img", "video", "audio", "track", "source", "iframe", "object", "embed", "svg"}, {"input", "select", "textarea", "label", "fieldset", "legend", "form"}
 REACH = {"type", "role", "tabindex", "onclick", "onkeydown", "href", "disabled", "contenteditable", "inert"}  # what decides if and how a control is used, not what it is called
 SKIP = {"#root", "html", "head", "meta", "link", "title", "style", "script", "base"}
-COLOUR = re.compile(r"^\s*(?:-webkit-)?(?:color|background|border|outline|opacity|fill|stroke|box-shadow|text-decoration)")
-LAYOUT = re.compile(r"^\s*(?:width|height|min-|max-|font|line-height|letter-spacing|word-spacing|white-space|display|position|top|left|right|bottom|overflow|float|margin|padding|flex|grid|gap|clip|z-index|transform|columns)")
-MOTION = re.compile(r"^\s*(?:animation|transition|scroll-behavior)")
+COLOUR = re.compile(r"^\s*(?:-webkit-)?(?:color|background|border|outline|opacity|fill|stroke|box-shadow|text-decoration)", re.A)
+LAYOUT = re.compile(r"^\s*(?:width|height|min-|max-|font|line-height|letter-spacing|word-spacing|white-space|display|position|top|left|right|bottom|overflow|float|margin|padding|flex|grid|gap|clip|z-index|transform|columns)", re.A)
+MOTION = re.compile(r"^\s*(?:animation|transition|scroll-behavior)", re.A)
 
 # criterion: (what it depends on, how to test it)
 GUIDE = {
@@ -100,7 +100,7 @@ def _declared(where, body, want):
 
 def _sheet(css, want):
     out = []
-    for part in re.sub(r"/\*[\s\S]*?(?:\*/|$)", " ", css).split("}"):
+    for part in re.sub(r"/\*[\s\S]*?(?:\*/|\Z)", " ", css).split("}"):
         at = part.rfind("{")
         if at >= 0:
             out += _declared(" ".join(part[:at].replace("{", " { ").split()), part[at + 1:], want)

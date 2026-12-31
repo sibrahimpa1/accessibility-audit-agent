@@ -53,3 +53,18 @@ def test_only_listed_scripts_can_run():
     csp = html.split('Content-Security-Policy" content="')[1].split('"')[0]
     assert "default-src 'none'" in csp and "script-src 'sha256-" in csp and "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
     assert " onclick=" not in html.split("<script>")[0]
+
+
+def test_a_visitor_is_matched_answered_and_told(played):
+    p = played
+    assert [v[0] for v in p["voices"]] == ["keyboard", "meta-viewport", "video-caption", None, None]
+    assert p["dates"][0] == "2026-12-13" and "isn't the date" in p["dates"][1] and "client answers" in p["devReply"]
+    assert (p["answered"], p["gone"][0], p["told"]) == ("answered", "fixed", "closed") and "is fixed" in p["gone"][1]
+    assert "matched" in p["tell"][0] and "x@example.com" not in p["tell"][1] and p["matched"] == "Image has no usable text alternative"
+
+
+def test_tests_expire_and_browser_results_count(played):
+    p = played
+    assert p["expired"] and p["first"]["why"] == "changed" and p["first"]["pages"] == ["/book"]
+    assert "2 pages read" in p["axe"] and p["more"] == 1 and p["both"] == [["/account/login", 0, 1, False], ["/book", 1, 1, False]]
+    assert p["unsure"] == ["1.4.13"] and p["retest"] is False and p["reload2"] is True and p["bad2"] == [None] * 4

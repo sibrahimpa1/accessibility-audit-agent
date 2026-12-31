@@ -1,6 +1,8 @@
 """What keeps the report true after the audit: manual tests that expire, barriers visitors report,
 results from a real browser and the weekly message."""
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -319,7 +321,7 @@ def test_visitors_report_without_a_token_a_few_times_a_minute(api):
     assert codes == [201, 201, 429, 429]
     now[0] += 60
     assert c.post("/api/feedback", json=REPORT).status_code == 201
-    assert c.get("/api/feedback", headers={"X-User": "ines"}).status_code == 403
+    assert c.post("/api/feedback/V-01/close", json={"reason": "Not one of ours"}, headers={"X-User": "ines"}).status_code == 403
     assert c.get("/api/feedback", headers={"X-User": "tom"}).json()[0]["contact"] == "hidden"
     v = c.get("/api/feedback/V-01", headers={"X-User": "priya"}).json()
     assert c.post("/api/feedback/V-01/reply", json={"text": "It is fixed now, thank you for writing to us about it."}, headers={"X-User": "priya"}).status_code == 409
@@ -343,3 +345,20 @@ def test_lists_are_paged_and_callers_are_limited(api):
         last = c.get("/api/journey", headers=as_)
     assert codes == {200} and last.status_code == 429 and int(last.headers["retry-after"]) >= 1
     assert c.get("/api/journey", headers={"X-User": "ruth"}).status_code == 200
+
+
+def test_browser_results_from_the_command_line(tmp_path):
+    for p, h in T.PAGES.items():
+        (tmp_path / "dist" / p.strip("/")).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "dist" / p.strip("/") / "index.html").write_text(h, encoding="utf-8")
+    (tmp_path / "dist" / "site.css").write_text(T.CSS, encoding="utf-8")
+    axe = tmp_path / "axe.json"
+
+    def cli(data):
+        axe.write_text(data, encoding="utf-8")
+        return subprocess.run([sys.executable, "-m", "curbcut", "browser", str(tmp_path / "dist"), str(axe)], capture_output=True, text=True)
+    r = cli(json.dumps(T.AXE))
+    assert r.returncode == 1 and "WCAG 4.1.2" in r.stdout and "Buttons must have" not in r.stdout and "1.4.13" in r.stdout
+    assert cli(json.dumps([dict(x, violations=[]) for x in T.AXE])).returncode == 0
+    bad = cli("{")
+    assert bad.returncode == 2 and bad.stderr.startswith("curbcut browser:") and "Traceback" not in bad.stderr

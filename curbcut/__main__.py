@@ -60,6 +60,24 @@ def gate(args):
     sys.exit(0 if r["verdict"] == "pass" else 1)
 
 
+def browser(args):
+    """What axe-core found in a real browser and the rules didn't, for a built copy of the site. Exit code 1 when something serious is new."""
+    from . import browser as Br, gate as G
+    try:
+        web = G.load_dir(args[0])
+        with open(args[1], encoding="utf-8") as f:
+            runs = Br.read(json.load(f), web["pages"])
+    except (OSError, ValueError) as e:
+        sys.stderr.write(f"curbcut browser: {e}\n")
+        sys.exit(2)
+    found = Br.causes(runs, audit.run_site(web)[0], len(web["pages"]))
+    for c in found:
+        print(f"[{c['impact']:8}] WCAG {c['sc']:6} {c['title']}  ({', '.join(c['pages'])})")
+    for u in Br.unsure(runs):
+        print(f"[by hand ] WCAG {u['sc']:6} {u['path']}")
+    sys.exit(1 if any(c["impact"] in ("critical", "serious") for c in found) else 0)
+
+
 def record_focus(folder, path):
     """The Tab order of one page as it is now, in the form the gate's config takes."""
     from . import dom, focus, gate as G
@@ -89,6 +107,8 @@ def main(argv):
         sys.exit(1 if any(f["impact"] in ("critical", "serious") for f in findings) else 0)
     elif cmd == "gate":
         gate(argv[2:])
+    elif cmd == "browser" and len(argv) == 4:
+        browser(argv[2:])
     elif cmd == "focus" and len(argv) == 4:
         record_focus(argv[2], argv[3])
     elif cmd == "token" and len(argv) == 3:
@@ -99,7 +119,7 @@ def main(argv):
         token, entry = new_token(argv[2])
         print(f"token for {argv[2]} (shown once): {token}\nadd to CURBCUT_TOKENS:          {entry}")
     else:
-        print("usage: python -m curbcut [demo|eval|site|gate base head|focus folder /page|token user|check page.html [style.css ...]]")
+        print("usage: python -m curbcut [demo|eval|site|gate base head|browser folder axe.json|focus folder /page|token user|check page.html [style.css ...]]")
         sys.exit(2)
 
 

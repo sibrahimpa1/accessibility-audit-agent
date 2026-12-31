@@ -3,8 +3,8 @@
    gate, plan, report) is audited again from the result. Same rules as curbcut/review.py and service.py. */
 (function (root, make) {
   if (typeof module !== "undefined") module.exports = make;
-  else root.Board = make(root.Core, root.CURB);
-})(typeof self !== "undefined" ? self : this, function (Core, D) {
+  else root.Board = make(root.Core, root.CURB, root.Upkeep);
+})(typeof self !== "undefined" ? self : this, function (Core, D, Up) {
   "use strict";
   Core.init(D.tables);
   const T = D.tables, own = (o, k) => Object.prototype.hasOwnProperty.call(o, k), clone = x => JSON.parse(JSON.stringify(x));
@@ -17,10 +17,22 @@
   const role = S => D.team[S.who].role;
   const only = (S, r, msg) => need(role(S) === r, msg);
 
+  /* The reports that came in before the audit, matched by the same code as a new one. */
+  let seeded = null;
+  const voices0 = () => seeded || (seeded = D.voices.map((v, i) => received(v, base().causes, v.day, "V-" + String(i + 1).padStart(2, "0"))));
+  function received(v, causes, day, id) {
+    const r = Up.check(v, D.web.pages), [cause, near] = Up.match(r, causes);
+    return link(Object.assign(r, { id, day, near, by: cause ? "code" : null, messages: [], told: false, closed: null }), cause, causes);
+  }
+  function link(r, cause, causes) {
+    const c = causes.find(x => Core.causeKey(x) === cause);
+    return Object.assign(r, { cause: c ? cause : null, title: c ? c.title : null, others: c ? Up.alike(r.path, c.rule, causes).filter(k => k !== cause) : [] });
+  }
+
   function fresh() {
-    return { v: 2, who: "priya", fx: Object.fromEntries(D.fixes.map(f => [f.id, { ok: {}, rejected: null, colour: null, assignee: null, hours: f.hours, pr: null }])),
+    return { v: 3, who: "priya", fx: Object.fromEntries(D.fixes.map(f => [f.id, { ok: {}, rejected: null, colour: null, assignee: null, hours: f.hours, pr: null }])),
       ops: [], pulls: Object.fromEntries(D.pulls.map(p => [p.number, { edits: clone(p.edits), merged: false }])),
-      policy: clone(D.policy), orders: clone(D.orders), exceptions: clone(D.exceptions), manual: clone(D.manual),
+      policy: clone(D.policy), orders: clone(D.orders), exceptions: clone(D.exceptions), manual: clone(D.manual), voices: clone(voices0()), axe: {},
       statement: { ready: null, signed: null }, plan: { hours: 12, must: [] }, log: [] };
   }
   const str = (x, n) => typeof x === "string" && x.length <= (n || 4000);
@@ -28,19 +40,25 @@
   function load(text) {
     try {
       const S = JSON.parse(text), base = fresh();
-      need(S && S.v === 2 && own(D.team, S.who) && Object.keys(base).every(k => own(S, k)), "shape");
+      need(S && S.v === 3 && own(D.team, S.who) && Object.keys(base).every(k => own(S, k)), "shape");
       need(Object.keys(base.fx).every(id => { const f = S.fx[id]; return f && typeof f.ok === "object" && typeof f.hours === "number" && f.hours >= 0.5 && f.hours <= 80 && (f.colour === null || Core.validHex(f.colour)); }), "fixes");
       need(Object.keys(S.fx).length === D.fixes.length && Object.keys(S.pulls).every(n => own(pullBy, n)) && Object.keys(base.pulls).every(n => S.pulls[n] && okEdits(S.pulls[n].edits)), "pulls");
       need(Array.isArray(S.ops) && S.ops.every(o => o.t === "fix" ? own(fixById, o.id) && Array.isArray(o.ops) : o.t === "pr" ? own(pullBy, o.n) && okEdits(o.edits) : o.t === "captions"), "ops");
       need(["critical", "serious", "moderate", "minor"].includes(S.policy.block_at) && typeof S.policy.focus === "boolean", "policy");
       need(STEPS.every(p => Array.isArray(S.orders[p]) && S.orders[p].every(s => str(s.key) && str(s.label))), "orders");
       need(Array.isArray(S.exceptions) && S.exceptions.every(e => own(T.grounds, e.ground) && str(e.cause) && str(e.reason) && Array.isArray(e.pages) && /^\d{4}-\d\d-\d\d$/.test(e.until)), "exceptions");
-      need(Object.keys(S.manual).every(sc => T.wcag.some(w => w[0] === sc) && RESULTS.includes(S.manual[sc].result) && str(S.manual[sc].note)), "manual");
+      need(Object.keys(S.manual).every(sc => T.wcag.some(w => w[0] === sc) && RESULTS.includes(S.manual[sc].result) && str(S.manual[sc].note) && isDay(S.manual[sc].day) && hashes(S.manual[sc].seen)), "manual");
+      need(Array.isArray(S.voices) && S.voices.length <= 200 && S.voices.every(okVoice), "voices");
+      need(S.axe && Object.keys(S.axe).every(p => own(D.web.pages, p) && S.axe[p].path === p && isDay(S.axe[p].day) && okRun(S.axe[p])), "browser");
       need(S.plan.hours >= 0 && S.plan.hours <= 40 && S.plan.must.every(g => own(T.people, g)) && Array.isArray(S.log), "plan");
       view(S);
       return S;
     } catch (e) { return null; }
   }
+  const isDay = d => typeof d === "string" && /^\d{4}-\d\d-\d\d$/.test(d) && !isNaN(Date.parse(d)), hashes = x => !!x && typeof x === "object" && Object.values(x).every(l => Array.isArray(l) && l.every(h => /^[0-9a-f]{8}$/.test(h)));
+  const okVoice = r => r && /^V-\d+$/.test(r.id) && str(r.text) && own(D.web.pages, r.path) && isDay(r.day) && (r.who === null || own(T.people, r.who)) && (r.contact === null || str(r.contact, 200)) && (r.cause === null || str(r.cause) && str(r.title)) &&
+    Array.isArray(r.others) && r.others.every(k => str(k)) && Array.isArray(r.near) && r.near.every(m => str(m.cause) && str(m.title) && Array.isArray(m.words) && m.words.every(w => str(w))) && Array.isArray(r.messages) && r.messages.every(m => str(m.text) && str(m.by) && isDay(m.day)) && (r.closed === null || str(r.closed));
+  const okRun = r => [r.violations, r.unsure].every(l => Array.isArray(l) && l.every(v => T.wcag.some(w => w[0] === v.sc) && ["rule", "help", "html", "target", "why"].every(k => str(v[k])) && ["critical", "serious", "moderate", "minor"].includes(v.impact))) && Array.isArray(r.passes) && r.passes.every(x => str(x)) && str(r.tool) && str(r.version) && str(r.stamp);
   const okEdits = es => Array.isArray(es) && es.length > 0 && es.every(e => (e.file === "css" || own(D.web.pages, e.file)) && str(e.before) && e.before && str(e.after, 20000));
 
   // ---- the site now ------------------------------------------------------------------------------
@@ -146,9 +164,31 @@
     }));
   }
   const allFixed = S => planned(S, D.fixes.filter(f => !["shipped", "cleared"].includes(status(S, f))).map(f => f.id));
+  // tests, browser results and visitors, against the site as it is now
+  const siteOf = S => { const v = view(S); return once("site" + JSON.stringify(S.ops), () => Up.Site(v.web, Object.assign({}, v.roots))); };
+  const tested = S => once("tested" + JSON.stringify([S.ops, S.manual]), () => Up.settle(S.manual, siteOf(S), D.today, D.care.retest_days));
+  const extra = S => once("extra" + JSON.stringify([S.ops, S.axe]), () => Up.causes(S.axe, view(S).findings, PATHS.length));
+  const allCauses = S => view(S).causes.concat(extra(S));
+  const stamp = (web, p) => Up.digest(web.pages[p] + "\0" + web.css);
+  const browser = S => Object.keys(S.axe).sort().map(p => Object.assign({ path: p, tool: S.axe[p].tool, version: S.axe[p].version, day: S.axe[p].day, unsure: S.axe[p].unsure, changed: S.axe[p].stamp !== stamp(site(S), p) }, Up.merge(S.axe[p], view(S).findings)));
+  const tests = S => once("tests" + JSON.stringify([S.ops, S.manual, S.axe, S.orders, S.exceptions]), () => Up.queue(report(S).rows, tested(S), siteOf(S), STEPS, Up.unsure(S.axe)));
+  const voice = (S, id) => S.voices.find(r => r.id === id);
+  const isGone = (S, r) => Up.gone(r, allCauses(S));
+  function voiceStatus(S, r) {
+    if (r.closed) return "closed";
+    if (isGone(S, r)) return r.told || !r.contact ? "closed" : "fixed";
+    return r.messages.length && !r.told ? "answered" : "new";
+  }
+  function voiceFacts(S, r) {
+    const held = inForce(S).find(e => e.cause === r.cause), c = allCauses(S).find(x => Core.causeKey(x) === r.cause), until = c ? due(S, c) : Up.later(r.day, D.care.visitor_fix_days);
+    return { kind: isGone(S, r) ? "fixed" : r.cause ? "open" : "looking", title: r.title || "", until: until < D.today ? D.today : until, today: D.today, instead: held ? held.instead : "" };
+  }
+  const voiceDraft = (S, r) => Up.draft(voiceFacts(S, r), Up.pageName(r.path));
+  const replyBy = r => Up.later(r.day, D.care.reply_days);
+
   function report(S) {
-    const v = view(S), ex = inForce(S), rows = Core.rows(v.conformance, v.causes, S.manual, focusIssues(S), ex.map(e => e.cause));
-    const doc = Core.statementDoc(rows, v.causes, ex, D.today);
+    const v = view(S), ex = inForce(S), found = extra(S), causes = v.causes.concat(found), rows = Core.rows(Up.join(v.conformance, found), causes, tested(S), focusIssues(S), ex.map(e => e.cause));
+    const doc = Core.statementDoc(rows, causes, ex, D.today);
     return { rows, doc, standing: Core.standing(rows), basis: JSON.stringify(doc.slice(1, -2)) };
   }
   function statement(S) {
@@ -156,7 +196,10 @@
     if (st.signed) return st.signed === b ? "signed" : "stale";
     return st.ready ? (st.ready === b ? "ready" : "changed") : "draft";
   }
-  const due = (S, c) => { const e = inForce(S).find(x => x.cause === Core.causeKey(c)); return e ? e.until : new Date(Date.parse(D.today) + D.deadline_days[c.impact] * 864e5).toISOString().slice(0, 10); };
+  const due = (S, c) => { const e = inForce(S).find(x => x.cause === Core.causeKey(c)); if (e) return e.until;
+    const met = S.voices.filter(r => r.cause === Core.causeKey(c) && !r.closed).map(r => Up.later(r.day, D.care.visitor_fix_days)); // a person is waiting for this one
+    return met.concat(Up.later(D.today, D.deadline_days[c.impact])).sort()[0];
+  };
 
   // ---- actions: each checks who is asking and throws a sentence for the person ---------------------
   const note = (S, what, id) => { S.log.push([S.who, what, String(id)]); };
@@ -224,7 +267,27 @@
       only(S, "a11y", "The accessibility lead records manual tests."); need(T.wcag.some(w => w[0] === sc), "That criterion doesn't exist.");
       if (!result) { delete S.manual[sc]; note(S, "cleared the test of", sc); return "Test removed."; }
       need(RESULTS.includes(result), "Choose a result."); need(String(text || "").length <= 500, "Keep the note under 500 characters.");
-      S.manual[sc] = { result, note: (text || "").trim(), by: D.team[S.who].name }; note(S, "tested", sc); return "Test recorded.";
+      S.manual[sc] = { result, note: (text || "").trim(), by: D.team[S.who].name, day: D.today, seen: Up.snapshot(siteOf(S), sc) }; note(S, "tested", sc); return "Test recorded.";
+    },
+    tell(S, data) {
+      need(S.voices.length < 200, "That's enough reports for a demo."); const r = received(data, allCauses(S), D.today, "V-" + String(S.voices.length + 1).padStart(2, "0"));
+      S.voices.push(r); S.log.push(["visitor", "reported", r.id]); return r.cause ? "Received and matched to a barrier." : "Received. A person looks for the barrier.";
+    },
+    match(S, id, cause) {
+      only(S, "a11y", "The accessibility lead matches reports."); const r = voice(S, id); need(r && (voiceStatus(S, r) === "new" || (voiceStatus(S, r) === "answered" && !r.cause)), "This report is already answered.");
+      need(!cause || allCauses(S).some(c => Core.causeKey(c) === cause && c.pages.includes(r.path)), "That barrier isn't open on this page.");
+      link(r, cause || null, allCauses(S)); r.by = S.who; note(S, cause ? "matched" : "unmatched", id); return cause ? "Matched. The deadline follows the visitor." : "Left without a barrier.";
+    },
+    reply(S, id, text) {
+      need(["a11y", "client"].includes(role(S)), "The accessibility lead or the client answers."); const r = voice(S, id); need(r && ["new", "fixed"].includes(voiceStatus(S, r)), "There is nothing to answer."); need(r.contact, "This visitor left no address.");
+      const f = voiceFacts(S, r), bad = Up.problems(text, f); if (bad.length) { const e = new Error(bad[0]); e.list = bad; throw e; }
+      r.messages.push({ text: text.trim(), by: D.team[S.who].name, day: D.today }); r.told = f.kind === "fixed"; note(S, "answered", id); return "Sent.";
+    },
+    shut(S, id, why) { need(["a11y", "client"].includes(role(S)), "The accessibility lead or the client closes reports."); const r = voice(S, id); need(r && voiceStatus(S, r) !== "closed", "It is closed already."); need(String(why || "").trim().split(/\s+/).length >= 3 && why.length <= 300, "Say why in a few words."); r.closed = why.trim(); note(S, "closed", id); return "Closed."; },
+    axe(S, data) {
+      need(["a11y", "dev"].includes(role(S)), "The lead or front-end imports browser results."); const runs = Up.read(data, D.web.pages), before = extra(S).length;
+      Object.keys(runs).forEach(p => { S.axe[p] = Object.assign(runs[p], { day: D.today, stamp: stamp(site(S), p) }); }); note(S, "imported results for", Object.keys(runs).join(", ").slice(0, 200));
+      const n = extra(S).length - before; return `${Object.keys(runs).length} ${Object.keys(runs).length === 1 ? "page" : "pages"} read. ${n > 0 ? n + (n === 1 ? " new barrier." : " new barriers.") : "Nothing new."}`;
     },
     ready(S) { only(S, "a11y", "The accessibility lead marks it ready."); S.statement = { ready: report(S).basis, signed: null }; note(S, "marked the statement ready", ""); return "Ready for the client to sign."; },
     sign(S) { only(S, "client", "The client signs the statement."); need(statement(S) === "ready", "The accessibility lead marks this version ready first."); S.statement.signed = report(S).basis; note(S, "signed the statement", ""); return "Signed."; },
@@ -235,5 +298,5 @@
   /* Runs an action on a copy, so a refused one changes nothing. */
   function act(S, name, ...args) { const next = clone(S), msg = acts[name](next, ...args); return [next, msg]; }
 
-  return { core: Core, cut, hunks, D, T, STEPS, PATHS, RESULTS, ROLE, fixById, pullBy, fresh, load, act, role, site, view, base, auditOf, status, lacks, mine, clears, fixFor, fixOps, colourOf, gate, gateFor, focusIssues, plan, planned, curve, allFixed, report, statement, inForce, due };
+  return { up: Up, siteOf, tested, extra, allCauses, browser, tests, voice, voiceStatus, voiceFacts, voiceDraft, replyBy, core: Core, cut, hunks, D, T, STEPS, PATHS, RESULTS, ROLE, fixById, pullBy, fresh, load, act, role, site, view, base, auditOf, status, lacks, mine, clears, fixFor, fixOps, colourOf, gate, gateFor, focusIssues, plan, planned, curve, allFixed, report, statement, inForce, due };
 });

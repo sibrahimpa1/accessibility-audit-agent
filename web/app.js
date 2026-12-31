@@ -2,21 +2,22 @@
    each change; this file only draws and passes on what people do. */
 (function () {
   "use strict";
-  const B = window.Board, D = B.D, T = B.T, KEY = "curbcut-demo-2", REPO = "https://github.com/sibrahimpa1/accessibility-audit-agent";
+  const B = window.Board, D = B.D, T = B.T, KEY = "curbcut-demo-3", REPO = "https://github.com/sibrahimpa1/accessibility-audit-agent";
   const $ = (s, el) => (el || document).querySelector(s), $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const PEOPLE = T.people, GROUPS = Object.keys(PEOPLE), IMPACT = { critical: "Blocks", serious: "Hard", moderate: "Friction", minor: "Friction" };
   const WORD = { blocked: "Blocked", hard: "Hard", friction: "Friction", ok: "Clear" }, CLS = { critical: "blocked", serious: "hard", moderate: "friction", minor: "friction" };
   const LENS = { barriers: "Barriers", sr: "Screen reader", keyboard: "Keyboard", lowvision: "Low vision" }, LENS_FOR = { "screen-reader": "sr", keyboard: "keyboard", "low-vision": "lowvision" };
-  const NAV = [["journey", "Journey", "route"], ["pages", "Pages", "app-window"], ["fixes", "Fixes", "wrench"], ["gate", "Gate", "git-pull-request"], ["report", "Report", "clipboard-check"], ["history", "History", "history"]];
+  const NAV = [["journey", "Journey", "route"], ["pages", "Pages", "app-window"], ["fixes", "Fixes", "wrench"], ["visitors", "Visitors", "message-square"], ["gate", "Gate", "git-pull-request"], ["report", "Report", "clipboard-check"]];
   const PICTURE = { "screen-reader": "audio-lines", keyboard: "keyboard", "low-vision": "glasses", motor: "hand", deaf: "captions", cognitive: "brain" }, LENSICON = { barriers: "scan-search", sr: "audio-lines", keyboard: "keyboard", lowvision: "glasses" };
   const SETTINGS = { evals: "Evals", jobs: "Jobs", roles: "Roles", integrations: "Integrations", audit: "Audit log", logs: "Logs" };
+  const REPORT = { conformance: "Conformance", tests: "Tests", exceptions: "Exceptions", statement: "Statement", history: "History" };
   const SEE = { mild: "Blurred", faded: "Faded", zoom: "Zoomed 200%" };
 
   const OWN = B.core.OWN, OWNKEY = "curbcut-own-page"; // a page someone pasted: kept in this tab only
   let stored = null; try { stored = localStorage.getItem(KEY); } catch (e) { /* storage is off */ }
   let S = (stored && B.load(stored)) || B.fresh();
-  const undo = [], ui = { when: "now", fixes: "open", group: "", criteria: "all", see: "mild", pick: {}, exc: null, open: null, edit: null, errors: [], draft: {}, log: "", own: null, paste: null };
+  const undo = [], ui = { when: "now", fixes: "open", group: "", criteria: "all", see: "mild", pick: {}, exc: null, open: null, edit: null, errors: [], draft: {}, log: "", voices: "open", note: "", own: null, paste: null };
   try { const x = JSON.parse(sessionStorage.getItem(OWNKEY)); if (x && typeof x.html === "string" && typeof x.css === "string") ui.own = { html: x.html, css: x.css }; } catch (e) { /* nothing kept */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage is off */ } };
   const role = () => B.role(S), plural = (n, w) => `${n} ${w}${n === 1 ? "" : /[xsh]$/.test(w) ? "es" : "s"}`, name = id => (D.team[id] || {}).name || id;
@@ -36,8 +37,9 @@
     }
     if (v === "fixes" || v === "queue" || v === "barriers") return { v: "fixes", id: B.fixById[a] ? a : null };
     if (v === "gate") return { v, id: B.pullBy[a] ? +a : D.pulls[0].number, picked: !!B.pullBy[a] };
-    if (v === "report") return { v, tab: ["conformance", "exceptions", "statement"].includes(a) ? a : "conformance" };
-    if (v === "history" || v === "monitor") return { v: "history" };
+    if (v === "visitors") return { v, id: B.voice(S, a) ? a : null };
+    if (v === "report") return { v, tab: REPORT[a] ? a : "conformance", sc: a === "tests" && T.guide[parts[2]] ? parts[2] : null };
+    if (v === "history" || v === "monitor") return { v: "report", tab: "history" };
     if (v === "evals") return { v: "settings", tab: "evals" };
     if (v === "settings" || v === "admin") return { v: "settings", tab: SETTINGS[a] ? a : v === "admin" ? "jobs" : "evals" };
     return { v: "journey" };
@@ -113,7 +115,7 @@
     const blocks = v.causes.filter(c => c.impact === "critical").length, my = D.fixes.filter(f => B.mine(S, f)), dueOn = my.map(f => B.view(S).causes.find(c => (B.fixFor(S, B.core.causeKey(c)) || {}).id === f.id)).filter(Boolean).map(c => B.due(S, c)).sort()[0];
     const gain = after.score - v.score;
     return head("Booking journey", `${esc(T.brand)}, ${plural(B.PATHS.length, "page")}`, seg("when", { audit: "4 Dec audit", now: "Now", release: "After release" }, ui.when, "Which version of the site") + `<a class="btn" href="${lensHash("barriers", OWN)}">${ico("upload")}Check your page</a>`) +
-      `<div class="grid g4" data-part="kpis">${kpi("Groups who can book", `${GROUPS.length - stopped(v)}<small>of ${GROUPS.length}</small>`, stopped(v) ? `${stopped(v)} stopped` : "Everyone", stopped(v) ? "bad" : "good", "var(--good)")}${kpi("Score", v.score, gain > 0 ? `+${gain} after release` : "", "good")}${kpi("Open barriers", v.causes.length, blocks ? `${blocks} ${blocks === 1 ? "blocks" : "block"} people` : "", "bad", "var(--bad)")}${kpi("Waiting for you", my.length, dueOn ? `Due ${day(dueOn)}` : "", "warn", "var(--hard)")}</div>
+      `<div class="grid g4" data-part="kpis">${kpi("Groups who can book", `${GROUPS.length - stopped(v)}<small>of ${GROUPS.length}</small>`, stopped(v) ? `${stopped(v)} stopped` : "Everyone", stopped(v) ? "bad" : "good", "var(--good)")}${kpi("Score", v.score, gain > 0 ? `+${gain} after release` : "", "good")}${kpi("Open barriers", v.causes.length + (ui.when === "now" ? B.extra(S).length : 0), blocks ? `${blocks} ${blocks === 1 ? "blocks" : "block"} people` : "", "bad", "var(--bad)")}${kpi("Waiting for you", my.length, dueOn ? `Due ${day(dueOn)}` : "", "warn", "var(--hard)")}</div>
       <div class="grid side even"><section class="card route" aria-label="Journey by people"><table><thead><tr><td></td>${done.map(s => `<th scope="col"><a href="${lensHash("barriers", s.path)}">${thumb(v.web, s.path)}<span>${esc(s.label)}</span></a></th>`).join("")}<td></td></tr></thead><tbody data-part="rows">${GROUPS.map(row).join("")}</tbody></table></section>
       <div class="stack two">${hero(p, after)}${needs()}</div></div>
       <div data-part="stages">${stages(p)}</div>`;
@@ -135,6 +137,9 @@
     tick.forEach(f => list.push(["captions", "", esc(f.title), r === "dev" ? "Ready to ship" : "Nobody is assigned", "#fixes/" + f.id]));
     if (r !== "client" && n("fail")) list.push(["git-pull-request", "blocked", plural(n("fail"), "pull request"), "Blocked by the gate", "#gate"]);
     if (r === "dev" && n("pass")) list.push(["git-merge", "ok", plural(n("pass"), "pull request"), "Ready to merge", "#gate"]);
+    const wait = S.voices.filter(x => voiceMine(x)).length, old = Object.values(B.tested(S)).filter(m => m.stale).length;
+    if (wait) list.push(["message-square", "", plural(wait, "visitor"), "Waiting for an answer", "#visitors"]);
+    if (r === "a11y" && old) list.push(["list-checks", "hard", plural(old, "manual test"), "Out of date", "#report/tests"]);
     if (r === "client") S.exceptions.filter(e => B.core.state(e, D.today) === "proposed").forEach(e => list.push(["flag", "", "Exception to decide", esc(e.title), "#report/exceptions"]));
     if (r === "a11y" && ["changed", "stale"].includes(st)) list.push(["file-text", "hard", "Accessibility statement", "The site changed under it", "#report/statement"]);
     if (r === "client" && st === "ready") list.push(["pen-line", "", "Accessibility statement", "Ready to sign", "#report/statement"]);
@@ -306,10 +311,10 @@
     return D.fixes.filter(f => (ui.fixes === "mine" ? B.mine(S, f) : ui.fixes === "done" ? done(B.status(S, f)) : !done(B.status(S, f))) && (!ui.group || T.rules[f.rule][5].includes(ui.group))).sort((a, b) => w[a.impact] - w[b.impact]);
   }
   function fixesView(r) {
-    const list = fixList(), f = r.id ? B.fixById[r.id] : list[0], orphans = B.view(S).causes.filter(c => !B.fixFor(S, B.core.causeKey(c))), all = D.fixes.map(x => B.status(S, x)), left = openFixes();
+    const list = fixList(), f = r.id ? B.fixById[r.id] : list[0], orphans = B.allCauses(S).filter(c => !B.fixFor(S, B.core.causeKey(c))), all = D.fixes.map(x => B.status(S, x)), left = openFixes();
     return head("Fixes", `${plural(left.length, "fix")} open, ${+left.reduce((n, x) => n + S.fx[x.id].hours, 0).toFixed(1)} hours`, `<label class="pick"><span class="sr">People</span><select id="group"><option value="">Everyone</option>${GROUPS.map(g => `<option value="${g}" ${g === ui.group ? "selected" : ""}>${esc(PEOPLE[g])}</option>`).join("")}</select></label>${seg("filter", FILTER, ui.fixes, "Which fixes")}`) +
       `<div class="grid listing ${r.id ? "picked" : ""}"><nav class="card flush" aria-label="Fixes"><div class="scrolls list">${list.map(x => `<a href="#fixes/${x.id}" ${f && x.id === f.id ? 'aria-current="page"' : ""}>${tile(MARK[CLS[x.impact]], CLS[x.impact])}<span class="grow"><b>${esc(titleOf(x))}</b>${state(x)}</span></a>`).join("") || empty("circle-check", ui.fixes === "mine" ? "Nothing is waiting for you." : "Nothing here.")}
-      ${ui.fixes === "open" && orphans.length ? `<h2 class="group">Without a fix</h2>${orphans.map(c => `<div class="row">${tile(MARK[CLS[c.impact]], CLS[c.impact])}<span class="grow"><b>${esc(c.title)}</b><small>${esc(pages(c.pages))}</small></span></div>`).join("")}` : ""}</div></nav>
+      ${ui.fixes === "open" && orphans.length ? `<h2 class="group">Without a fix</h2>${orphans.map(c => `<div class="row">${tile(MARK[CLS[c.impact]], CLS[c.impact])}<span class="grow"><b>${esc(c.title)}</b><small>${esc(pages(c.pages))}${c.rule.startsWith("browser/") ? ", found in the browser" : ""}</small></span></div>`).join("")}` : ""}</div></nav>
       <section class="card" aria-label="Fix">${f ? fixDetail(f) : empty("wrench", all.every(s => s === "shipped") ? "Every fix is shipped." : "Choose a fix.")}</section></div>`;
   }
   function fixDetail(f) {
@@ -324,12 +329,13 @@
     if (me.rejected && rl !== "client") acts.push(btn("reopen", "Reopen", id, true, "rotate-ccw"));
     const swatches = f.swatch && live ? `<div><h3>Colour</h3><div class="swatches">${f.swatch.options.concat(f.swatch.options.some(o => o.color === colour) ? [] : [{ color: colour }]).map(o => `<button data-act="colour" ${id} data-v="${esc(o.color)}" id="sw-${esc(o.color.slice(1))}" aria-pressed="${o.color === colour}" ${rl === "brand" ? "" : "disabled"}><span class="demo" style="color:${esc(o.color)};background:${esc(f.swatch.bgs[0])}">Aa</span>${esc(o.color)}<small>${Math.min(...f.swatch.bgs.map(b => B.core.contrast(o.color, b))).toFixed(2)}:1</small></button>`).join("")}${rl === "brand" ? `<label class="any"><input type="color" id="colour" data-id="${f.id}" value="${esc(colour)}">Other</label>` : ""}</div></div>` : "";
     const d = f.draft, draft = d ? `<div><h3>Text</h3><p class="quote">${esc(d.used)}</p>${d.problems.length ? `<p class="flag">${ico("triangle-alert")}<span>Sample draft refused: “${esc(d.text)}” ${esc(d.problems.join("; "))}.</span></p>` : ""}</div>` : "";
+    const met = S.voices.filter(v => v.cause && (cs.some(c => B.core.causeKey(c) === v.cause) || f.cause_keys.includes(v.cause))), heard = met.length ? `<div><h3>From visitors</h3>${met.map(v => `<a class="said-by" href="#visitors/${v.id}">${tile("message-square", "accent")}<span class="grow">${esc(v.text)}<small>${v.who ? esc(PEOPLE[v.who]) + ", " : ""}${day(v.day)}</small></span></a>`).join("")}</div>` : "";
     return `<div class="detail"><a class="back btn sm" href="#fixes">${ico("arrow-left")}All fixes</a><div class="title"><div><div class="badges">${impact(f.impact)}${state(f)}</div><h2>${esc(titleOf(f))}</h2>${folk(T.rules[f.rule][5])}</div>${acts.length && ui.open !== "reject:" + f.id ? `<div class="acts">${acts.join("")}</div>` : ""}</div>
       ${ui.open === "reject:" + f.id ? `<form class="well inline" data-form="reject" ${id}><label class="field">Reason<input id="reason" maxlength="500" autocomplete="off"></label>${btn("submit", "Reject", 'type="submit"', true)}${btn("cancel", "Cancel", 'type="button"')}</form>` : ""}
       ${me.rejected ? `<p class="flag note">${ico("message-square")}<span>${esc(name(me.rejected.by))}: ${esc(me.rejected.reason)}</span></p>` : ""}
       <dl class="facts"><div class="well"><dt>WCAG</dt><dd>${f.sc}</dd></div><div class="well"><dt>Pages</dt><dd>${f.pages.length === 1 ? `<a href="${lensHash("barriers", f.pages[0])}">${esc(title(f.pages[0]))}</a>` : f.pages.length === B.PATHS.length ? "Every page" : esc(pages(f.pages))}</dd></div>
       ${live && cs.length ? `<div class="well"><dt>Due</dt><dd>${day(B.due(S, cs[0]))}</dd></div>` : ""}<div class="well"><dt><label for="est">Hours</label></dt><dd>${live && ["a11y", "dev"].includes(rl) ? `<input id="est" type="number" min="0.5" max="80" step="0.5" value="${me.hours}" data-id="${f.id}">` : me.hours}</dd></div></dl>
-      ${swatches}${draft}${f.ticket ? `<p class="quote">The video needs a captions file made from its spoken audio (2:10).</p>${live && rl === "a11y" ? `<label class="field">Assign to<select id="assign" data-id="${f.id}"><option value="">Choose</option>${["Harbour Media (captions vendor)", "Leo Hart", "Tom Becker"].map(x => `<option ${x === me.assignee ? "selected" : ""}>${x}</option>`).join("")}</select></label>` : ""}` : `<div><h3>Change</h3>${ops.map((o, i) => `<div class="change">${file(f.files[i] || f.files[0])}${diff(o[o.length - 2], o[o.length - 1])}</div>`).join("")}</div>`}
+      ${heard}${swatches}${draft}${f.ticket ? `<p class="quote">The video needs a captions file made from its spoken audio (2:10).</p>${live && rl === "a11y" ? `<label class="field">Assign to<select id="assign" data-id="${f.id}"><option value="">Choose</option>${["Harbour Media (captions vendor)", "Leo Hart", "Tom Becker"].map(x => `<option ${x === me.assignee ? "selected" : ""}>${x}</option>`).join("")}</select></label>` : ""}` : `<div><h3>Change</h3>${ops.map((o, i) => `<div class="change">${file(f.files[i] || f.files[0])}${diff(o[o.length - 2], o[o.length - 1])}</div>`).join("")}</div>`}
       <div class="acts"><a class="btn" href="${lensHash("barriers", f.pages[0])}">${ico("eye")}See it on ${esc(title(f.pages[0]))}</a></div></div>`;
   }
 
@@ -377,13 +383,15 @@
       const by = { all: () => true, failing: x => ["Does not support", "Partially supports"].includes(x.result), untested: x => ["Automated checks pass", "Not evaluated"].includes(x.result) };
       const n = k => rows.filter(by[k]).length;
       body = standing(rows) + `<section class="card flush"><div class="card-head">${chip("clipboard-check", "Criteria")}<div class="end">${seg("criteria", { all: `All ${rows.length}`, failing: `Not met ${n("failing")}`, untested: `Not tested by a person ${n("untested")}` }, ui.criteria, "Which criteria")}</div></div>
-      ${rows.some(by[ui.criteria]) ? `<table class="data"><thead><tr><th scope="col">Criterion</th><th scope="col">EN 301 549</th><th scope="col">Result</th><th scope="col">How</th><th scope="col"><span class="sr">Test</span></th></tr></thead><tbody>${rows.filter(by[ui.criteria]).map(x => `<tr><th scope="row">${x.sc} ${esc(x.name)}<small>Level ${x.level}${x.remarks ? `. ${esc(x.remarks)}` : ""}</small></th><td class="num nowrap">${x.clause || '<span class="muted">Not in V3.2.1</span>'}</td><td>${badge(STAND[x.result], x.result)}</td><td>${esc(x.how)}</td><td>${role() === "a11y" ? `<div class="acts">${btn("test", S.manual[x.sc] ? "Edit" : "Record test", `data-sc="${x.sc}" id="t-${x.sc}" aria-label="${S.manual[x.sc] ? "Edit" : "Record"} test of ${x.sc}"`, "sm")}</div>` : ""}</td></tr>`).join("")}</tbody></table>` : empty("circle-check", "None.")}</section>`;
+      ${rows.some(by[ui.criteria]) ? `<table class="data"><thead><tr><th scope="col">Criterion</th><th scope="col">EN 301 549</th><th scope="col">Result</th><th scope="col">How</th><th scope="col"><span class="sr">Test</span></th></tr></thead><tbody>${rows.filter(by[ui.criteria]).map(x => `<tr><th scope="row">${x.sc} ${esc(x.name)}<small>Level ${x.level}${x.remarks ? `. ${esc(x.remarks)}` : ""}</small></th><td class="num nowrap">${x.clause || '<span class="muted">Not in V3.2.1</span>'}</td><td>${badge(STAND[x.result], x.result)}</td><td>${esc(x.how)}</td><td><div class="acts"><a class="btn sm" href="#report/tests/${x.sc}" aria-label="Test ${x.sc}">${role() === "a11y" ? "Test" : "Open"}</a></div></td></tr>`).join("")}</tbody></table>` : empty("circle-check", "None.")}</section>`;
     } else if (r.tab === "exceptions") body = exceptions();
+    else if (r.tab === "tests") body = testsView(r);
+    else if (r.tab === "history") body = historyView();
     else {
       const st = B.statement(S);
       body = `<article class="card paper"><div class="card-head">${badge(st === "signed" ? "good" : st === "stale" || st === "changed" ? "hard" : "accent", VERB[st], st === "signed" ? "circle-check" : "file-text")}<span class="end">${role() === "a11y" && !["ready", "signed"].includes(st) ? btn("ready", "Mark ready", "", true, "check") : ""}${role() === "client" && st === "ready" ? btn("sign", "Sign", "", true, "pen-line") : ""}</span></div><h2>Accessibility statement for ${esc(T.brand)}</h2>${rep.doc.map(s => `<h3>${esc(s.heading)}</h3>${s.body.map(b => `<p>${esc(b)}</p>`).join("")}${s.list.length ? `<ul>${s.list.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}`).join("")}</article>`;
     }
-    return head("Report", "WCAG 2.2 AA and EN 301 549", `<div class="acts">${btn("csv", "CSV", 'aria-label="Download CSV"', false, "download")}${btn("html", "Report", 'aria-label="Download report"', true, "download")}</div>`) + `<div>${tabs("report", { conformance: "Conformance", exceptions: "Exceptions", statement: "Statement" }, r.tab, "Report")}</div>` + body;
+    return head("Report", "WCAG 2.2 AA and EN 301 549", `<div class="acts">${btn("csv", "CSV", 'aria-label="Download CSV"', false, "download")}${btn("html", "Report", 'aria-label="Download report"', true, "download")}</div>`) + `<div>${tabs("report", REPORT, r.tab, "Report")}</div>` + body;
   }
   const ESTATE = { proposed: ["accent", "Waiting for the client"], declined: ["bad", "Declined"], withdrawn: ["", "Withdrawn"], active: ["good", "In force"], ending: ["warn", "In force, ends soon"], ended: ["", "Ended"] };
   function exceptions() {
@@ -395,13 +403,55 @@
       ${ui.errors.length ? `<ul class="errors full" role="alert">${ui.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<div class="acts full">${btn("submit", "Send to the client", 'type="submit"', true)}${btn("exc-cancel", "Cancel", 'type="button"')}</div></form>` : "";
     return `${form}<section class="card flush"><div class="card-head">${chip("flag", "Exceptions")}${lead && ui.exc === null && causes.length ? `<span class="end">${btn("except", "Request exception", 'data-key=""', true, "plus")}</span>` : ""}</div>${S.exceptions.length ? `<table class="data"><thead><tr><th scope="col">Barrier</th><th scope="col">Ground</th><th scope="col">Until</th><th scope="col">Status</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>${S.exceptions.map(e => { const st = B.core.state(e, D.today); return `<tr><th scope="row">${esc(e.title)}<small>${esc(pages(e.pages))}. ${esc(e.reason)}${e.instead ? ` Instead: ${esc(e.instead)}` : ""}</small></th><td>${esc(T.grounds[e.ground][0])}<small>${esc(T.grounds[e.ground][1])}</small></td><td class="num nowrap">${day(e.until)}</td><td>${badge(...ESTATE[st])}</td><td><div class="acts">${st === "proposed" && role() === "client" ? btn("accept", "Accept", `data-id="${e.id}"`, "primary sm") + btn("decline", "Decline", `data-id="${e.id}"`, "sm") : ""}${lead && ["proposed", "active", "ending"].includes(st) ? btn("withdraw", "Withdraw", `data-id="${e.id}"`, "sm") : ""}</div></td></tr>`; }).join("")}</tbody></table>` : empty("flag", "No exceptions.")}</section>`;
   }
-  function testSheet(sc) {
-    const w = T.wcag.find(x => x[0] === sc), m = S.manual[sc] || {};
-    sheet(`${sc} ${w[2]}`, `<form class="dlg" data-form="test" data-sc="${sc}"><label class="field">Result<select id="m-result">${B.RESULTS.map(x => `<option ${x === m.result ? "selected" : ""}>${x}</option>`).join("")}</select></label><label class="field">Note<textarea id="m-note" rows="3" maxlength="500">${esc(m.note || "")}</textarea></label><div class="acts">${btn("submit", "Save", 'type="submit"', true)}${m.result ? btn("untest", "Remove test", `type="button" data-sc="${sc}"`) : ""}</div></form>`);
+  // ---- tests by hand and in a browser -------------------------------------------------------------
+  const WHYT = { changed: ["hard", "Out of date", "rotate-ccw"], unsure: ["accent", "Browser unsure", "circle-help"], new: ["", "Never tested", "clock"], done: ["good", "Tested", "circle-check"] };
+  function testsView(r) {
+    const q = B.tests(S), old = B.tested(S), sc = r.sc || (q[0] && q[0].sc), lead = role() === "a11y", can = ["a11y", "dev"].includes(role());
+    const link = x => `<a href="#report/tests/${x.sc}" ${x.sc === sc ? 'aria-current="page"' : ""}><span class="grow"><b>${x.sc} ${esc(x.name)}</b><small>${esc(x.detail || (x.none ? "Nothing of the kind on the site" : x.pages.length === B.PATHS.length ? "Every page" : x.pages.map(title).join(", ")))}</small></span>${badge(...WHYT[x.why])}</a>`;
+    const runs = B.browser(S), box = `<section class="card flush" aria-label="Browser results"><div class="card-head">${chip("app-window", "Browser results")}${can ? `<div class="acts end">${btn("axe-example", "Use an example", "", "", "file-code-2")}<label class="btn file-pick">${ico("upload")}Import axe-core<input type="file" id="axe-file" accept=".json,application/json"></label></div>` : ""}</div>${runs.length ? `<table class="data"><thead><tr><th scope="col">Page</th><th scope="col">Both found</th><th scope="col">Only the browser</th><th scope="col">Browser disagrees</th></tr></thead><tbody>${runs.map(x => `<tr><th scope="row"><a href="${lensHash("barriers", x.path)}">${esc(title(x.path))}</a><small>${esc(x.tool)} ${esc(x.version)}, ${day(x.day)}${x.changed ? ". The page changed since" : ""}</small></th><td class="num">${x.both}</td><td>${x.extra.map(e => `<div>${esc(e.help)}<small>WCAG ${e.sc}, ${esc(e.target)}</small></div>`).join("") || '<span class="muted">None</span>'}</td><td>${x.doubt.map(e => `<div>${esc(T.rules[e.rule][3])}<small>${esc(e.evidence)}</small></div>`).join("") || '<span class="muted">None</span>'}</td></tr>`).join("")}</tbody></table>` : empty("app-window", "No results yet.")}</section>`;
+    return `<div class="grid listing ${r.sc ? "picked" : ""}"><nav class="card flush" aria-label="What to test"><div class="scrolls list">${q.map(link).join("") || empty("circle-check", "Everything is tested.")}</div></nav><section class="card" aria-label="Test">${sc ? testDetail(sc, q.find(x => x.sc === sc), old[sc], lead) : empty("circle-check", "Everything is tested.")}</section></div>${box}`;
+  }
+  function testDetail(sc, q, m, lead) {
+    const w = T.wcag.find(x => x[0] === sc), row = B.report(S).rows.find(x => x.sc === sc), site = B.siteOf(S), where = q ? q.pages : B.PATHS.filter(p => site.lines(sc, p).length), moved = m && m.stale ? m.stale.pages : [];
+    const at = where.includes(ui.testPage) ? ui.testPage : where[0], change = moved.find(c => c.page === at), sheetMoved = moved.find(c => c.page === B.up.SHEET), lines = at ? site.lines(sc, at) : [], fresh = Array.from(new Set((change ? change.new : []).concat(sheetMoved ? sheetMoved.new : [])));
+    const pick = q && q.none ? "Not applicable" : "";
+    return `<div class="detail"><a class="back btn sm" href="#report/tests">${ico("arrow-left")}All tests</a><div class="title"><div><div class="badges">${badge(...WHYT[q ? q.why : m ? "done" : "new"])}${badge("", "Level " + w[1])}${row.result !== "Not evaluated" ? badge(STAND[row.result], row.result) : ""}</div><h2>${sc} ${esc(w[2])}</h2></div></div>
+      <p class="quote">${esc(T.guide[sc][1])}</p>
+      ${m ? `<p class="flag ${m.stale ? "" : "note"}">${ico(m.stale ? "triangle-alert" : "user-check")}<span>${esc(m.by)}, ${day(m.day)}: ${esc(m.result)}.${m.note ? " " + esc(m.note) + "." : ""}${m.stale ? " " + esc(m.stale.why) + "." : ""}</span></p>` : ""}
+      ${at ? `<div><h3>Where to look</h3><nav class="strip" aria-label="Pages to test">${where.map(p => `<button data-act="test-page" data-v="${esc(p)}" aria-pressed="${p === at}">${esc(title(p))}${moved.some(c => c.page === p) ? badge("hard", "Changed") : ""}</button>`).join("")}</nav><ol class="look">${fresh.map(x => `<li class="new"><code>${esc(x)}</code></li>`).join("")}${Array.from(new Set(lines)).filter(x => !fresh.includes(x.slice(0, 200))).slice(0, moved.length ? 0 : 8).map(x => `<li><code>${esc(x.slice(0, 200))}</code></li>`).join("")}</ol><div class="acts"><a class="btn" href="${lensHash(/^(2\.1|2\.4\.[37]|2\.4\.11)/.test(sc) ? "keyboard" : /^1\.4/.test(sc) ? "lowvision" : /^(1\.[13]|4)/.test(sc) ? "sr" : "barriers", at)}">${ico("eye")}Open ${esc(title(at))}</a></div></div>` : ""}
+      ${lead ? `<form class="well result" data-form="test" data-sc="${sc}"><label class="field">Note<input id="m-note" maxlength="500" autocomplete="off" value="${esc(ui.testNote && ui.testNote[0] === sc ? ui.testNote[1] : m ? m.note : "")}"></label><div class="acts">${B.RESULTS.map(x => `<button class="btn ${x === pick ? "primary" : ""}" type="submit" value="${x}">${x}</button>`).join("")}${m ? btn("untest", "Remove test", `type="button" data-sc="${sc}"`, "plain") : ""}</div></form>` : ""}</div>`;
+  }
+
+  // ---- visitors -----------------------------------------------------------------------------------
+  const VSTATE = { new: ["warn", "To answer", "clock"], answered: ["accent", "Answered", "check"], fixed: ["good", "Fixed, tell them", "circle-check"], closed: ["", "Closed", "check"] };
+  const voiceMine = x => ["a11y", "client"].includes(role()) && ["new", "fixed"].includes(B.voiceStatus(S, x));
+  function visitorsView(r) {
+    const st = x => B.voiceStatus(S, x), rank = { fixed: 0, new: 1, answered: 2, closed: 3 }, all = S.voices.slice().sort((a, b) => rank[st(a)] - rank[st(b)] || (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+    const list = all.filter(x => ui.voices === "all" || (st(x) === "closed") === (ui.voices === "done")), v = r.id ? B.voice(S, r.id) : list[0], open = all.filter(x => ["new", "fixed"].includes(st(x)));
+    return head("Visitors", open.length ? `${open.length} waiting for an answer` : "Everyone has an answer", seg("voices", { open: "Open", done: "Closed", all: "All" }, ui.voices, "Which reports") + btn("tell-open", "New report", "", true, "plus")) +
+      `<div class="grid listing ${r.id ? "picked" : ""}"><nav class="card flush" aria-label="Reports"><div class="scrolls list">${list.map(x => `<a href="#visitors/${x.id}" ${v && x.id === v.id ? 'aria-current="page"' : ""}>${tile(x.who ? PICTURE[x.who] : "message-square", "accent")}<span class="grow"><b class="two-lines">${esc(x.text)}</b><small>${esc(title(x.path))}, ${day(x.day)}</small>${badge(...VSTATE[st(x)])}</span></a>`).join("") || empty("message-square", "No reports here.")}</div></nav>
+      <section class="card" aria-label="Report">${v ? voiceDetail(v, st(v)) : empty("message-square", "Choose a report.")}</section></div>`;
+  }
+  function voiceDetail(v, st) {
+    const f = B.voiceFacts(S, v), lead = role() === "a11y", can = lead || role() === "client", causes = B.allCauses(S).filter(c => c.pages.includes(v.path)), cause = causes.find(c => B.core.causeKey(c) === v.cause), fx = cause && B.fixFor(S, v.cause), late = B.replyBy(v) < D.today;
+    const why = v.near.find(m => m.cause === v.cause), edit = lead && (st === "new" || (st === "answered" && !v.cause));
+    const text = ui.reply && ui.reply[0] === v.id ? ui.reply[1] : B.voiceDraft(S, v), bad = B.up.problems(text, f);
+    return `<div class="detail"><a class="back btn sm" href="#visitors">${ico("arrow-left")}All reports</a><div class="title"><div><div class="badges">${badge(...VSTATE[st])}${v.who ? badge("", esc(PEOPLE[v.who]), PICTURE[v.who]) : ""}</div><blockquote>${esc(v.text)}</blockquote></div></div>
+      <dl class="facts"><div class="well"><dt>Page</dt><dd><a href="${lensHash("barriers", v.path)}">${esc(title(v.path))}</a></dd></div><div class="well"><dt>Received</dt><dd>${day(v.day)}</dd></div>${st === "new" ? `<div class="well"><dt>Answer by</dt><dd class="${late ? "late" : ""}">${day(B.replyBy(v))}</dd></div>` : ""}<div class="well"><dt>Contact</dt><dd>${v.contact ? can ? esc(v.contact) : "Hidden" : "None left"}</dd></div></dl>
+      <div><h3>Barrier</h3><div class="barrier ${f.kind}">${tile(f.kind === "fixed" ? "circle-check" : v.cause ? MARK[CLS[(cause || { impact: "serious" }).impact]] : "circle-help", f.kind === "fixed" ? "ok" : cause ? CLS[cause.impact] : "")}<span class="grow"><b>${v.cause ? esc(v.title) : "Nothing we know of fits"}</b><small>${f.kind === "fixed" ? "Gone in the last audit" : v.cause ? `Due ${day(f.until)}${why && why.words.length ? `. Matched on ${why.words.map(w => `“${esc(w)}”`).join(", ")}` : v.by && v.by !== "code" ? `. Matched by ${esc(name(v.by))}` : ""}` : v.near.length > 1 ? "More than one is close" : `Test the page by ${day(f.until)}`}</small></span>${fx ? `<a class="btn sm" href="#fixes/${fx.id}">Open fix</a>` : ""}</div>
+      ${edit ? `<label class="field">Change the match<select id="match" data-id="${v.id}"><option value="">None of these</option>${causes.map(c => { const k = B.core.causeKey(c); return `<option value="${esc(k)}" ${k === v.cause ? "selected" : ""}>${esc(c.title)}: ${esc(c.evidence[0].slice(0, 60))}</option>`; }).join("")}</select></label>` : ""}</div>
+      ${v.messages.length ? `<div><h3>Sent</h3>${v.messages.map(m => `<div class="sent"><p>${esc(m.text)}</p><small>${esc(m.by)}, ${day(m.day)}</small></div>`).join("")}</div>` : ""}
+      ${can && ["new", "fixed"].includes(st) && v.contact ? `<form data-form="reply" data-id="${v.id}" class="reply"><label class="field"><span>Answer</span><textarea id="reply" rows="6" maxlength="1500" data-id="${v.id}">${esc(text)}</textarea></label><div id="reply-check" aria-live="polite">${replyCheck(bad)}</div><div class="acts">${`<button class="btn primary" type="submit" id="reply-go" ${bad.length ? "disabled" : ""}>${ico("check")}Send</button>`}${ui.reply && ui.reply[0] === v.id ? btn("reply-reset", "Use the draft", 'type="button"') : ""}${btn("shut-open", "Close without an answer", `type="button" data-id="${v.id}"`, "plain")}</div></form>` : can && st !== "closed" ? `<div class="acts">${btn("shut-open", "Close", `data-id="${v.id}"`)}</div>` : ""}
+      ${ui.open === "shut:" + v.id ? `<form class="well inline" data-form="shut" data-id="${v.id}"><label class="field">Reason<input id="shut-why" maxlength="300" autocomplete="off"></label>${btn("submit", "Close report", 'type="submit"', true)}${btn("cancel", "Cancel", 'type="button"')}</form>` : ""}
+      ${v.closed ? `<p class="flag note">${ico("check")}<span>${esc(v.closed)}</span></p>` : ""}</div>`;
+  }
+  const replyCheck = bad => bad.length ? `<ul class="errors">${bad.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : badge("good", "Matches the audit", "shield-check");
+  function tellSheet() {
+    sheet("Report a barrier", `<form class="dlg" data-form="tell"><label class="field">Page<select id="v-path">${B.PATHS.map(p => `<option value="${esc(p)}" ${p === "/book" ? "selected" : ""}>${esc(title(p))}</option>`).join("")}</select></label><label class="field">How you use the site<select id="v-who"><option value="">Prefer not to say</option>${GROUPS.map(g => `<option value="${g}">${esc(PEOPLE[g])}</option>`).join("")}</select></label><label class="field">What happened<textarea id="v-text" rows="4" maxlength="2000"></textarea></label><label class="field">Email for the answer (optional)<input id="v-contact" type="email" maxlength="200" autocomplete="off"></label><p id="v-error" class="flag blocked" role="alert" hidden></p><div class="acts">${btn("submit", "Send", 'type="submit"', true)}</div></form>`);
   }
 
   // ---- history and settings -----------------------------------------------------------------------
-  const narrow = matchMedia("(max-width:760px)"); narrow.addEventListener("change", () => { if (route().v === "history") draw(); });
+  const narrow = matchMedia("(max-width:760px)"); narrow.addEventListener("change", () => { if (route().tab === "history") draw(); });
   const WHY = { baseline: "First audit", verify: "After the release", weekly: "Weekly audit", publish: "After a CMS change", merge: "After a merge" };
   const when = at => { const m = at.match(/(\d+) \w+ (\d+):(\d+)/); return +m[1] + (+m[2] + m[3] / 60) / 24; };
   function historyView() {
@@ -409,19 +459,21 @@
     const grid = j => `<svg class="mini-j" viewBox="0 0 ${T.journey.length * 14} ${GROUPS.length * 8}" role="img" aria-label="${through(j)} of ${GROUPS.length} groups get through">${GROUPS.map((g, y) => T.journey.map((s, x) => `<rect class="${j[s[0]][g]}" x="${x * 14}" y="${y * 8}" width="12" height="6"/>`).join("")).join("")}</svg>`;
     const names = w => w.map((x, i) => i ? mid(WHO[x.who]) : WHO[x.who]), and = l => l.length > 1 ? l.slice(0, -1).join(", ") + " and " + l[l.length - 1] : l[0];
     const events = V.alerts.map(a => [when(a.raised_at), "bell", "blocked", `${esc(a.change.editor)} published ${esc(title(a.change.path))}`, `${esc(T.rules[a.new[0].rule][3])}. ${esc(and(names(a.worse)))} blocked from ${esc(a.raised_at)} to ${esc(a.resolved_at)}`])
-      .concat(V.exceptions.map(e => [when(e.decided_at), "flag", "", `Exception ${esc(e.status)}: ${esc(e.title)}`, `${esc(e.decided_at)}, ${esc(V.users[e.decided_by].name)}. ${esc(e.note)}`]), V.pulls.map(p => [when(p.merged_at), "git-merge", "ok", `#${p.number} ${esc(p.title)}`, `Merged ${esc(p.merged_at)}`]), V.statements.map(s => [when(s.signed_at), "pen-line", "accent", `Statement ${s.version} signed`, `${esc(s.signed_at)}. ${s.failing.length ? "Not met: " + s.failing.join(", ") : "No open failures"}`])).sort((a, b) => b[0] - a[0]);
+      .concat(V.visitors.map(v => [when(v.at), "message-square", "accent", "A visitor reported it", `${esc(v.at)}. Answered ${esc(v.messages[0].at)}, told it was fixed ${esc(v.messages[1].at)}`]), V.exceptions.map(e => [when(e.decided_at), "flag", "", `Exception ${esc(e.status)}: ${esc(e.title)}`, `${esc(e.decided_at)}, ${esc(V.users[e.decided_by].name)}. ${esc(e.note)}`]), V.pulls.map(p => [when(p.merged_at), "git-merge", "ok", `#${p.number} ${esc(p.title)}`, `Merged ${esc(p.merged_at)}`]), V.statements.map(s => [when(s.signed_at), "pen-line", "accent", `Statement ${s.version} signed`, `${esc(s.signed_at)}. ${s.failing.length ? "Not met: " + s.failing.join(", ") : "No open failures"}`])).sort((a, b) => b[0] - a[0]);
     const pts = V.runs.map(r => ({ x: when(r.at), y: r.score, tip: `Score ${r.score}`, sub: `${r.at}, ${WHY[r.reason].toLowerCase()}` }));
-    return head("History", "4 to 28 December") + `<div class="grid g4">${kpi("Score", last.score, `+${last.score - first.score}`, "good")}${kpi("Groups who can book", `${through(last.journey)}<small>of ${GROUPS.length}</small>`, `${through(first.journey)} at the start`, "good", "var(--good)")}${kpi("Alerts", V.alerts.length, V.alerts.every(a => a.resolved_at) ? "Resolved" : "Open", V.alerts.every(a => a.resolved_at) ? "good" : "bad", "var(--bad)")}${kpi("Deadlines met", `${met}<small>of ${V.deadlines.length}</small>`, V.deadlines.some(d => !d.closed) ? `${V.deadlines.filter(d => !d.closed).length} open` : "All closed", "good")}</div>
+    const week = V.digests[ui.week == null ? V.digests.length - 1 : ui.week];
+    return `<div class="grid g4">${kpi("Score", last.score, `+${last.score - first.score}`, "good")}${kpi("Groups who can book", `${through(last.journey)}<small>of ${GROUPS.length}</small>`, `${through(first.journey)} at the start`, "good", "var(--good)")}${kpi("Alerts", V.alerts.length, V.alerts.every(a => a.resolved_at) ? "Resolved" : "Open", V.alerts.every(a => a.resolved_at) ? "good" : "bad", "var(--bad)")}${kpi("Deadlines met", `${met}<small>of ${V.deadlines.length}</small>`, V.deadlines.some(d => !d.closed) ? `${V.deadlines.filter(d => !d.closed).length} open` : "All closed", "good")}</div>
       <div class="grid side"><div class="stack"><section class="card"><div class="card-head">${chip("activity", "Score by audit")}</div>${chart({ id: "g-hist", w: narrow.matches ? 300 : 880, h: narrow.matches ? 170 : 220, max: 100, grid: [50, 100], color: "#a16207", points: pts, marks: pts.map(p => ({ x: p.x, y: p.y, r: 4 })), ticks: (narrow.matches ? [4, 14, 28] : [4, 9, 14, 21, 28]).map(d => ({ x: d === 4 ? pts[0].x : d === 28 ? pts[pts.length - 1].x : d + .3, t: `${d} Dec` })), label: `Score by audit: ${V.runs.map(r => r.score).join(", ")}` })}</section>
       <section class="card flush"><div class="card-head">${chip("scan-search", "Audits")}</div><table class="data keep"><thead><tr><th scope="col">Audit</th><th scope="col">Journey</th><th scope="col">Score</th><th scope="col">Changed</th></tr></thead><tbody>${runs.map(r => `<tr><th scope="row">${esc(r.at)}<small>${WHY[r.reason]}${r.pages ? ", " + esc(r.pages.map(title).join(", ")) : ""}</small></th><td>${grid(r.journey)}</td><td class="num">${r.score}</td><td>${r.new.length ? badge("bad", `${r.new.length} new`) : r.gone ? badge("good", `${r.gone} gone`) : '<span class="muted">None</span>'}</td></tr>`).join("")}</tbody></table></section></div>
-      <div class="stack"><section class="card flush"><div class="card-head">${chip("bell", "What happened")}</div><ul class="timeline">${events.map(e => `<li>${tile(e[1], e[2])}<b>${e[3]}</b><small>${e[4]}</small></li>`).join("")}</ul></section>
+      <div class="stack"><section class="card" aria-label="Weekly message"><div class="card-head">${chip("calendar-days", "Monday message")}<span class="end">${seg("week", Object.fromEntries(V.digests.map((d, i) => [i, day(d.id).split(" ")[0]])), String(V.digests.indexOf(week)), "Week")}</span></div><b class="week">${week.first === "Nothing is waiting" ? "Nothing is waiting" : esc(week.first)}</b><ul class="dots">${[`Score ${week.score}${week.score === week.was ? "" : `, was ${week.was}`}`, `${week.through} of ${week.groups} groups can book`].concat(week.lines).map(x => `<li>${esc(x)}</li>`).join("")}</ul></section>
+      <section class="card flush"><div class="card-head">${chip("bell", "What happened")}</div><ul class="timeline">${events.map(e => `<li>${tile(e[1], e[2])}<b>${e[3]}</b><small>${e[4]}</small></li>`).join("")}</ul></section>
       <section class="card flush"><div class="card-head">${chip("calendar-days", "Deadlines")}</div><ul class="list">${V.deadlines.slice(0, ui.all ? 99 : 6).map(d => `<li><span class="grow"><b>${esc(d.title)}</b><small>Due ${esc(d.due)}</small></span>${d.closed ? badge(d.on_time ? "good" : "warn", esc(d.closed.replace(/^\w+ | \d\d:\d\d$/g, "")), "check") : badge("warn", "Open")}</li>`).join("")}</ul>${ui.all ? "" : `<div class="foot">${btn("all", `Show all ${V.deadlines.length}`, "", "sm")}</div>`}</section></div></div>`;
   }
   function settingsView(r) {
     const V = D.svc, E = D.evals, table = (label, icon, hs, rows, cls, extra) => `<section class="card flush"><div class="card-head">${chip(icon, label)}${extra || ""}</div><div class="scroll" tabindex="0" role="region" aria-label="${label}"><table class="data ${cls || ""}"><thead><tr>${hs.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows.map(c => `<tr>${c.map((x, i) => i ? `<td>${x}</td>` : `<th scope="row">${x}</th>`).join("")}</tr>`).join("")}</tbody></table></div></section>`;
     const ok = b => b ? badge("good", "Pass", "check") : badge("bad", "Fail", "x"), who = a => esc(V.users[a] ? V.users[a].name : a);
     const body = {
-      evals: () => { const rows = [["Contrast maths", E.contrast.every(x => x.ok)], ["Bad drafts refused, good ones kept", E.drafts.every(x => x.ok)], ["Each fix clears its barrier and adds none", E.proofs.every(x => x.ok)]].concat(E.gate.map(g => [`Gate: ${esc(g.title)}`, g.ok]), Object.keys(E.guardrails).map(k => [esc(k[0].toUpperCase() + k.slice(1)), E.guardrails[k]]));
+      evals: () => { const rows = [["Contrast maths", E.contrast.every(x => x.ok)], ["Bad drafts refused, good ones kept", E.drafts.every(x => x.ok)], ["Each fix clears its barrier and adds none", E.proofs.every(x => x.ok)], ["Visitor reports matched to the right barrier", E.visitors.every(x => x.ok)], ["False or vague answers to visitors refused", E.replies.every(x => x.ok)]].concat(E.gate.map(g => [`Gate: ${esc(g.title)}`, g.ok]), Object.keys(E.guardrails).map(k => [esc(k[0].toUpperCase() + k.slice(1)), E.guardrails[k]]));
         return `<div class="grid g3">${kpi("Planted barriers found", `${E.found}<small>of ${E.planted}</small>`, E.found === E.planted ? "All" : "", "good", "var(--good)")}${kpi("False alarms", E.extra.length, "Control pages", "")}${kpi("Checks passed", `${rows.filter(x => x[1]).length}<small>of ${rows.length}</small>`, "", "")}</div>` + table("Checks", "shield-check", ["Check", "Result"], rows.map(x => [x[0], ok(x[1])])); },
       jobs: () => table("Jobs", "activity", ["Job", "Done", "Retried"], V.kinds.map(k => [`<code>${esc(k.kind)}</code>`, k.done, k.retried ? badge("warn", k.retried) : "0"]), "keep") + (V.notable.length ? table("Failed once", "rotate-ccw", ["Job", "Error", "Attempts"], V.notable.map(j => [`${esc(j.kind)} ${esc(j.what)}<small>${esc(j.at)}</small>`, esc(j.error), j.attempts])) : ""),
       roles: () => table("Roles", "users", ["Action"].concat(V.roles.roles.map(esc)), Object.keys(V.roles.actions).map(a => [esc(a)].concat(V.roles.actions[a].map(y => y ? badge("good", "Yes", "check") : '<span class="muted">No</span>'))), "keep"),
@@ -434,7 +486,7 @@
 
   // ---- drawing ------------------------------------------------------------------------------------
   function chrome(r) {
-    const n = { fixes: D.fixes.filter(f => B.mine(S, f)).length, gate: D.pulls.filter(p => !S.pulls[p.number].merged && B.gate(S, p.number).verdict !== "pass").length, report: role() === "client" ? S.exceptions.filter(e => e.status === "proposed").length + (B.statement(S) === "ready" ? 1 : 0) : 0 };
+    const n = { fixes: D.fixes.filter(f => B.mine(S, f)).length, gate: D.pulls.filter(p => !S.pulls[p.number].merged && B.gate(S, p.number).verdict !== "pass").length, visitors: S.voices.filter(voiceMine).length, report: role() === "a11y" ? Object.values(B.tested(S)).filter(m => m.stale).length : role() === "client" ? S.exceptions.filter(e => e.status === "proposed").length + (B.statement(S) === "ready" ? 1 : 0) : 0 };
     $("#nav").innerHTML = NAV.map(([k, l, i]) => `<a href="#${k === "pages" ? "lens/barriers/" : k}" ${k === r.v ? 'aria-current="page"' : ""}>${ico(i)}${l}${n[k] ? `<span class="n" aria-label="${n[k]} waiting">${n[k]}</span>` : ""}</a>`).join("");
     const p = D.team[S.who], open = ui.menu;
     const face = w => `<span class="avatar" aria-hidden="true">${esc(D.team[w].name.split(" ").map(x => x[0]).join(""))}</span>`;
@@ -445,10 +497,10 @@
   function draw() {
     const r = route(), a = document.activeElement, keep = a && a.id ? "#" + CSS.escape(a.id) : a && a.dataset && a.dataset.act ? `[data-act="${a.dataset.act}"]` + ["v", "id", "k", "n", "i", "g", "p"].filter(k => a.dataset[k] != null).map(k => `[data-${k}="${CSS.escape(a.dataset[k])}"]`).join("") : null, sel = a && a.selectionStart;
     chrome(r);
-    const here = r.v + ":" + (r.tab || r.id || ""), scroll = $$(".scrolls").map(x => x.scrollTop);
-    if (r.v === "pages") pagesView(r); else { sent = null; $("#view").innerHTML = { journey: journeyView, fixes: fixesView, gate: gateView, report: reportView, history: historyView, settings: settingsView }[r.v](r); }
+    const here = r.v + ":" + (r.tab || r.id || "") + (r.sc || ""), scroll = $$(".scrolls").map(x => x.scrollTop);
+    if (r.v === "pages") pagesView(r); else { sent = null; $("#view").innerHTML = { journey: journeyView, fixes: fixesView, gate: gateView, visitors: visitorsView, report: reportView, settings: settingsView }[r.v](r); }
     $$(".scrolls").forEach((x, i) => { x.scrollTop = scroll[i] || 0; });
-    document.title = `${r.v === "pages" ? title(r.path) : { journey: "Booking journey", fixes: "Fixes", gate: "Gate", report: "Report", history: "History", settings: "Settings" }[r.v]} | Curbcut`;
+    document.title = `${r.v === "pages" ? title(r.path) : { journey: "Booking journey", fixes: "Fixes", gate: "Gate", visitors: "Visitors", report: "Report", settings: "Settings" }[r.v]} | Curbcut`;
     $$(".seg").forEach(x => { const c = $("[aria-pressed=true],[aria-current]", x); if (c && x.scrollWidth > x.clientWidth) x.scrollLeft = c.offsetLeft - x.offsetLeft - 40; });
     if (keep) { const el = $(keep); if (el && el !== document.activeElement) { el.focus({ preventScroll: true }); if (sel != null && el.setSelectionRange) try { el.setSelectionRange(sel, sel); } catch (e) { /* not a text field */ } } }
     last = here;
@@ -471,7 +523,8 @@
     "reject-open"(b) { ui.open = "reject:" + b.dataset.id; draw(); $("#reason").focus(); }, cancel() { ui.open = null; draw(); },
     except(b) { ui.exc = b.dataset.key; ui.draft = { ground: "scheduled" }; ui.errors = []; if (route().tab === "exceptions") draw(); else location.hash = "#report/exceptions"; }, "exc-cancel"() { ui.exc = null; ui.errors = []; draw(); },
     suggest: b => run("suggest", +b.dataset.n, +b.dataset.i, b.dataset.kind), rebase: b => run("rebase", +b.dataset.n), merge: b => run("merge", +b.dataset.n),
-    criteria(b) { ui.criteria = b.dataset.v; draw(); }, test: b => testSheet(b.dataset.sc), untest(b) { $("#sheet").close(); run("record", b.dataset.sc, null); },
+    criteria(b) { ui.criteria = b.dataset.v; draw(); }, untest(b) { ui.testNote = null; run("record", b.dataset.sc, null); }, "test-page"(b) { ui.testPage = b.dataset.v; draw(); }, "axe-example": () => run("axe", D.axe), week(b) { ui.week = +b.dataset.v; draw(); },
+    voices(b) { ui.voices = b.dataset.v; if (route().id) location.hash = "#visitors"; draw(); }, "tell-open": tellSheet, "reply-reset"() { ui.reply = null; draw(); }, "shut-open"(b) { ui.open = "shut:" + b.dataset.id; draw(); $("#shut-why").focus(); },
     accept: b => run("decide", b.dataset.id, true), decline: b => run("decide", b.dataset.id, false), withdraw: b => run("withdraw", b.dataset.id), ready: () => run("ready"), sign: () => run("sign"), all() { ui.all = true; draw(); },
     csv: () => download("conformance.csv", "text/csv", B.core.toCsv(B.report(S).rows)), html() { const r = B.report(S); download("accessibility-report.html", "text/html", B.core.toHtml(r.rows, r.doc, `Accessibility report: ${T.brand}`, `${T.domain}, ${B.core.longDate(D.today)}`)); },
   };
@@ -486,12 +539,21 @@
     const f = e.target; e.preventDefault();
     if (f.dataset.form === "own") checkOwn($("#own-html").value, $("#own-css").value);
     if (f.dataset.form === "reject") { const id = f.dataset.id; if (run("reject", id, $("#reason").value)) { ui.open = null; draw(); } }
-    if (f.dataset.form === "test") { const a = [f.dataset.sc, $("#m-result").value, $("#m-note").value]; if (run("record", ...a)) { $("#sheet").close(); } }
+    if (f.dataset.form === "test") { const sc = f.dataset.sc; if (!e.submitter || !e.submitter.value) return; if (run("record", sc, e.submitter.value, $("#m-note").value)) { ui.testNote = null; if (route().sc) location.hash = "#report/tests/" + sc; } }
+    if (f.dataset.form === "reply") { const id = f.dataset.id; if (run("reply", id, $("#reply").value)) { ui.reply = null; if (route().id !== id) location.hash = "#visitors/" + id; else draw(); } }
+    if (f.dataset.form === "shut") { if (run("shut", f.dataset.id, $("#shut-why").value)) { ui.open = null; draw(); } }
+    if (f.dataset.form === "tell") {
+      const data = { path: $("#v-path").value, who: $("#v-who").value, text: $("#v-text").value, contact: $("#v-contact").value };
+      try { B.up.check(data, D.web.pages); } catch (x) { const p = $("#v-error"); p.hidden = false; p.textContent = x.message; return; }
+      $("#sheet").close(); if (run("tell", data)) { ui.voices = "open"; location.hash = "#visitors/" + S.voices[S.voices.length - 1].id; }
+    }
     if (f.dataset.form === "exception") { readDraft(); const c = B.view(S).causes.find(x => B.core.causeKey(x) === ui.exc); if (run("propose", ui.draft, c)) { ui.exc = null; ui.errors = []; draw(); } }
   });
   document.addEventListener("change", e => {
     const t = e.target, r = route();
     if (t.id === "own-files") { ownFiles(t.files); t.value = ""; return; }
+    if (t.id === "axe-file" && t.files[0]) { const f = t.files[0]; if (f.size > 5e6) return toast("Up to 5 MB at a time."); f.text().then(x => { let d; try { d = JSON.parse(x); } catch (e) { return toast("This file isn't JSON."); } run("axe", d); }); t.value = ""; return; }
+    if (t.id === "match") { ui.reply = null; run("match", t.dataset.id, t.value); }
     if (t.id === "after") location.hash = lensHash(t.checked ? "after" : r.mode, r.path);
     if (t.id === "group") { ui.group = t.value; draw(); }
     if (t.id === "est") run("hours", t.dataset.id, t.value); if (t.id === "assign" && t.value) run("assign", t.dataset.id, t.value); if (t.id === "colour") run("colour", t.dataset.id, t.value);
@@ -503,6 +565,8 @@
     const t = e.target;
     if (t.id === "own-html" || t.id === "own-css") ui.paste = { html: $("#own-html").value, css: $("#own-css").value };
     if (t.id === "hrs") { S = B.act(S, "planner", +t.value, S.plan.must)[0]; save(); replan(); }
+    if (t.id === "m-note") ui.testNote = [t.form.dataset.sc, t.value];
+    if (t.id === "reply") { const had = !!ui.reply; ui.reply = [t.dataset.id, t.value]; const v = B.voice(S, t.dataset.id), bad = B.up.problems(t.value, B.voiceFacts(S, v)); if (!had) draw(); else { $("#reply-check").innerHTML = replyCheck(bad); $("#reply-go").disabled = !!bad.length; } }
     if (t.id === "find") { ui.log = t.value; draw(); }
     if (t.id.startsWith("code-")) { clearTimeout(on.t); on.t = setTimeout(() => { // audit what is typed, and leave the field alone
       const edits = JSON.parse(JSON.stringify(S.pulls[t.dataset.n].edits)); edits[t.dataset.i].after = t.value;

@@ -10,7 +10,7 @@ from html.entities import name2codepoint
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, evals, exceptions as X, fixes as F, focus, gate, plan, report, review as Rv, rules as R, site as S
+from . import audit, browser as Br, evals, evidence as Ev, exceptions as X, fixes as F, focus, gate, plan, report, review as Rv, rules as R, site as S, visitors as V
 from .service import DEFAULT_SETTINGS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,7 +79,10 @@ def tables():
     """Everything the browser engine needs that isn't code, written from the Python modules."""
     return {"rules": {k: list(v) for k, v in R.RULES.items()}, "people": R.PEOPLE, "journey": [list(j) for j in S.JOURNEY], "criteria": R.CRITERIA,
             "wcag": [list(w) for w in report.WCAG], "new22": sorted(report.NEW_IN_22), "grounds": {k: list(v) for k, v in X.GROUNDS.items()},
-            "videos": S.VIDEOS, "order": list(S.PAGES), "domain": S.DOMAIN, "brand": S.BRAND, "entities": name2codepoint}
+            "videos": S.VIDEOS, "order": list(S.PAGES), "domain": S.DOMAIN, "brand": S.BRAND, "entities": name2codepoint,
+            "guide": {k: [list(a), how] for k, (a, how) in Ev.GUIDE.items()}, "only": Ev.ONLY, "reach": sorted(Ev.REACH), "css_parts": {k: v.pattern for k, v in Ev.CSS.items()},
+            "lexicon": {k: v.pattern for k, v in V.LEXICON.items()}, "stopwords": sorted(V.STOP), "axe": Br.OWN, "axe_who": Br.WHO,
+            "patterns": {k: getattr(V, k).pattern for k in ("EMAIL", "CARD", "PHONE", "FIXED", "CLAIM", "VAGUE", "DATE")}}
 
 
 # Where the interactive demo starts, on the day of the audit: one exception waiting for the client and
@@ -100,6 +103,8 @@ def payload():
     captions = next(c for c in res["causes"] if c["rule"] == "video-caption")
     problems = X.problems(DEMO_EXCEPTION, captions, None, findings, "2026-12-04")
     assert not problems, problems
+    # Priya's last round of tests was before the date field became a calendar
+    before = Ev.Site({"pages": dict(web["pages"], **{"/book": web["pages"]["/book"].replace(*S.OLD_DATE)}), "css": web["css"]})
     out = []
     for fx in fixes:
         d = {k: v for k, v in fx.items() if k not in ("before", "after", "introduces", "resolves")}
@@ -112,7 +117,8 @@ def payload():
             "orders": {p: focus.record(roots[p], after["css"]) for p, _ in S.JOURNEY}, "policy": gate.POLICY,
             "exceptions": [dict(DEMO_EXCEPTION, id="E-01", cause=X.key(captions), title=captions["title"], sc=captions["sc"], pages=captions["pages"],
                                 proposed_by="priya", status="proposed")],
-            "manual": {sc: {"result": r, "note": n, "by": "Priya Nair"} for sc, r, n in DEMO_MANUAL},
+            "manual": {sc: {"result": r, "note": n, "by": "Priya Nair", "day": "2026-11-26", "seen": Ev.snapshot(before, sc)} for sc, r, n in DEMO_MANUAL},
+            "voices": S.VOICES, "axe": S.AXE, "care": {k: DEFAULT_SETTINGS[k] for k in ("reply_days", "visitor_fix_days", "retest_days")},
             "deadline_days": DEFAULT_SETTINGS["deadline_days"], "evals": evals.run(), "svc": svc_payload()}
 
 
@@ -139,6 +145,7 @@ def svc_payload():
     return {"users": SUSERS, "runs": [clean(r) for r in svc.s.list("run")], "alerts": [clean(a) for a in svc.s.list("alert")],
             "shipped": [clean(x) for x in sorted(svc.s.list("shipped"), key=lambda x: (x["ts"], x["id"]))], "deadlines": deadlines,
             "statements": [clean(x) for x in svc.s.list("statement_history")], "statement": clean(svc.s.get("statement", "current")),
+            "digests": svc.s.list("digest"), "visitors": [{k: v for k, v in clean(x).items() if k in ("id", "path", "who", "text", "at", "title", "closed", "messages")} for x in svc.s.list("visitor")],
             "changes": svc.changes, "exceptions": [clean(x) for x in svc.s.list("exception")],
             "pulls": [{k: v for k, v in clean(x).items() if k not in ("edits", "result")} for x in svc.s.list("gate")], "tickets": {f["id"]: svc.board.state[f["id"]]["assignee"] for f in svc.fixes if f["ticket"]},
             "counts": svc.jobs.counts(), "kinds": list(kinds.values()), "notable": notable, "roles": svc.roles.matrix(),
@@ -154,7 +161,7 @@ def build(out=ROOT / "site" / "index.html"):
     font = base64.b64encode((WEB / "fonts" / "plus-jakarta-sans.woff2").read_bytes()).decode()
     frame = read("frame.js")
     data = json.dumps(dict(tidy(payload()), frame=frame, example=read("example.html")), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
-    scripts = {"/*DATA*/": "window.CURB = " + data + ";", "/*ICONS*/": read("icons.js"), "/*CONTRAST*/": read("contrast.js"), "/*CORE*/": read("core.js"), "/*BOARD*/": read("board.js"), "/*APP*/": read("app.js")}
+    scripts = {"/*DATA*/": "window.CURB = " + data + ";", "/*ICONS*/": read("icons.js"), "/*CONTRAST*/": read("contrast.js"), "/*CORE*/": read("core.js"), "/*UPKEEP*/": read("upkeep.js"), "/*BOARD*/": read("board.js"), "/*APP*/": read("app.js")}
     # only these exact scripts may run, here and in the frames, which inherit the policy
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(x.encode()).digest()).decode() + "'" for x in [*scripts.values(), frame])
     csp = f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"

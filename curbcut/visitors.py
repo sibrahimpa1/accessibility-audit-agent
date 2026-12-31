@@ -8,9 +8,9 @@ from datetime import date, timedelta
 from . import exceptions as X, report as Rp, rules as R
 
 MAX_TEXT = 2000
-EMAIL = re.compile(r"[^\s@<>,;:()]+@[^\s@<>,;:()]+\.[A-Za-z]{2,}")
-CARD = re.compile(r"\b(?:\d[ -]?){12,18}\d\b")
-PHONE = re.compile(r"(?<!\w)\+?\d[\d ()/-]{7,}\d\b")
+EMAIL = re.compile(r"[^\s@<>,;:()]+@[^\s@<>,;:()]+\.[A-Za-z]{2,}", re.A)
+CARD = re.compile(r"\b(?:\d[ -]?){12,18}\d\b", re.A)
+PHONE = re.compile(r"(?<!\w)\+?\d[\d ()/-]{7,}\d\b", re.A)
 WORDS = {
     "image-alt": r"picture|photo|image|logo|alt text|file name|img",
     "link-name": r"icons?|social|empty link|says link|just link|only link",
@@ -29,15 +29,15 @@ WORDS = {
     "video-caption": r"video|captions?|subtitles?|deaf|hearing|hear",
     "aria-hidden-focus": r"silent|goes quiet|says nothing|nothing is read|disappears|cabin",
 }
-LEXICON = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in WORDS.items()}
+LEXICON = {k: re.compile(rf"\b(?:{v})", re.I | re.A) for k, v in WORDS.items()}
 STOP = {"with", "that", "this", "have", "from", "when", "your", "page", "site", "website", "cannot", "book", "booking", "there", "they", "what", "which", "would", "could",
         "button", "link", "text", "background", "needs", "needed"}
 ENOUGH, LEAD = 5, 2
-FIXED = re.compile(r"\b(?:is|are|was|been|it's|its|now) (?:now |all |already )?(?:fixed|resolved|solved|repaired|working|corrected)\b|\bwe(?:'ve| have)? (?:already )?(?:fixed|solved|resolved)\b", re.I)
-CLAIM = re.compile(r"\b(?:fully|completely|100%|already) (?:accessible|compliant|conformant)\b|\bcompl(?:ies|iant) with (?:WCAG|the law|EN 301)", re.I)
-VAGUE = re.compile(r"\b(?:soon|shortly|tomorrow|today|next (?:week|month)|this (?:week|month)|in a few (?:days|weeks)|as soon as possible|within \d+ (?:days?|weeks?|hours?)|by (?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.I)
+FIXED = re.compile(r"\b(?:is|are|was|been|it's|its|now) (?:now |all |already )?(?:fixed|resolved|solved|repaired|working|corrected)\b|\bwe(?:'ve| have)? (?:already )?(?:fixed|solved|resolved)\b", re.I | re.A)
+CLAIM = re.compile(r"\b(?:fully|completely|100%|already) (?:accessible|compliant|conformant)\b|\bcompl(?:ies|iant) with (?:WCAG|the law|EN 301)", re.I | re.A)
+VAGUE = re.compile(r"\b(?:soon|shortly|tomorrow|today|next (?:week|month)|this (?:week|month)|in a few (?:days|weeks)|as soon as possible|within \d+ (?:days?|weeks?|hours?)|by (?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.I | re.A)
 _M = "|".join(m[:3] for m in Rp.MONTHS)
-DATE = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? ({_M})[a-z]*\b(?:,? (\d{{4}}))?|\b({_M})[a-z]* (\d{{1,2}})(?:st|nd|rd|th)?\b(?:,? (\d{{4}}))?|\b(\d{{4}})-(\d\d)-(\d\d)\b|\b(\d{{1,2}})[./](\d{{1,2}})(?:[./](\d{{2,4}}))?\b", re.I)
+DATE = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? ({_M})[a-z]*\b(?:,? (\d{{4}}))?|\b({_M})[a-z]* (\d{{1,2}})(?:st|nd|rd|th)?\b(?:,? (\d{{4}}))?|\b(\d{{4}})-(\d\d)-(\d\d)\b|\b(\d{{1,2}})[./](\d{{1,2}})(?:[./](\d{{2,4}}))?\b", re.I | re.A)
 
 
 def clean(text):
